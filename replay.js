@@ -21,12 +21,14 @@ async function loadMap(url, onPart) {
 	let o = 4 + hl;
 	const g = new THREE.BufferGeometry();
 	g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(raw, o, h.v * 3), 3)); o += h.v * 12;
-	g.setIndex(new THREE.BufferAttribute(new Uint32Array(raw, o, h.i), 1)); o += h.i * 4;
+	const allI = new Uint32Array(raw, o, h.i); o += h.i * 4;
 	g.setAttribute('uv', new THREE.BufferAttribute(new Uint16Array(raw, o, h.v * 2), 2, true)); o += h.v * 4;
 	g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(raw, o, h.v * 4), 4, true));
 	o += h.v * 4;
 	g.setAttribute('tuv', new THREE.BufferAttribute(new Float32Array(raw, o, h.v * 2), 2)); o += h.v * 8;
-	g.setAttribute('layer', new THREE.BufferAttribute(new Float32Array(raw, o, h.v), 1));
+	g.setAttribute('layer', new THREE.BufferAttribute(new Float32Array(raw, o, h.v), 1)); o += h.v * 4;
+	const take = (T, n) => { const a = new T(raw, o, n); o += Math.ceil(n * T.BYTES_PER_ELEMENT / 4) * 4; return a; };
+	const itS = take(Uint32Array, h.it), itN = take(Uint32Array, h.it), itO = take(Uint32Array, h.it + 1), itK = take(Uint32Array, h.it), itC = take(Uint16Array, h.il), M = h.m && { p: take(Int16Array, h.mv * 4), n: take(Int8Array, h.mv * 4), u: take(Uint16Array, h.mv * 2), c: take(Uint8Array, h.mv * 4), i: take(Uint32Array, h.mx), f: take(Float32Array, h.mi * 8), l: take(Uint8Array, h.mi * 24), o: take(Uint32Array, h.mi + 1), k: take(Uint16Array, h.ml) };
 	const pic = (a, z) => createImageBitmap(new Blob([b.subarray(a, z)], { type: 'image/webp' }), { colorSpaceConversion: 'none' });
 	const lz = 4 + zl + h.l, [bmp, sheet] = await Promise.all([pic(4 + zl, lz), pic(lz, lz + h.t)]);
 	const t = new THREE.Texture(bmp);
@@ -40,15 +42,77 @@ async function loadMap(url, onPart) {
 	tex.format = THREE.RGBAFormat; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true; tex.anisotropy = 8; tex.needsUpdate = true;
 	const fog = { fogC: { value: new THREE.Color(0) }, fogP: { value: new THREE.Vector4(0, 1, 0, 0) } }; // start, end, how thick at most
 	const k = { value: 2 }; // (the baked light is stored at half strength)
-	const mat = (glass) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k, ...fog }, transparent: glass, depthWrite: !glass, side: glass ? THREE.DoubleSide : THREE.FrontSide,
-		vertexShader: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; out float dd; void main(){ a = vec3(tuv, layer); l = uv; c = color; vec4 m = modelViewMatrix * vec4(position, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }',
-		fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec2 l; in vec4 c; in float dd; out vec4 o;
-void main(){ vec4 t = texture(tex, vec3(a.xy, floor(a.z + 0.5))); ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * pow(texture(lm, l).rgb, vec3(2.2)) * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
-	const solid = mat(false), glass = mat(true);
-	g.addGroup(0, h.s, 0); g.addGroup(h.s, h.i - h.s, 1);
-	const mesh = new THREE.Mesh(g, [solid, glass]);
-	mesh.frustumCulled = false;
-	return { mesh, fog, sky: h.sky, bright(x) { k.value = 2 * x; }, free() { g.dispose(); t.dispose(); tex.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
+	const skyFog = { fogC: { value: new THREE.Color(0) }, fogP: { value: new THREE.Vector4(0, 1, 0, 0) } };
+	if (h.sf) { skyFog.fogC.value.setRGB(h.sf[0] / 255, h.sf[1] / 255, h.sf[2] / 255, THREE.SRGBColorSpace); skyFog.fogP.value.set(h.sf[3] / h.ss, h.sf[4] / h.ss, Math.min(1, h.sf[5]), 0); }
+	const mats = [];
+	// what: the map itself, or a model and its copies (light from six sides for each copy)
+	const mat = (glass, model, f) => {
+		const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k, ...f }, transparent: glass, depthWrite: !glass, side: glass || model ? THREE.DoubleSide : THREE.FrontSide,
+			vertexShader: model ? `in vec4 iP; in vec4 iQ; in vec4 l0; in vec4 l1; in vec4 l2; in vec4 l3; in vec4 l4; in vec4 l5; in vec2 tuv; in vec4 color; in vec4 pos; uniform float unit; out vec3 a; out vec3 l; out vec4 c; out float dd;
+vec3 rot(vec3 v){ return v + 2.0 * cross(iQ.xyz, cross(iQ.xyz, v) + iQ.w * v); }
+void main(){ vec3 n = normalize(rot(normal)), w = n * n; a = vec3(tuv, pos.w); c = color; l = w.x * pow(n.x > 0.0 ? l0.rgb : l1.rgb, vec3(2.2)) + w.y * pow(n.y > 0.0 ? l2.rgb : l3.rgb, vec3(2.2)) + w.z * pow(n.z > 0.0 ? l4.rgb : l5.rgb, vec3(2.2)); vec4 m = modelViewMatrix * vec4(rot(pos.xyz * unit) * iP.w + iP.xyz, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }`
+				: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; out float dd; void main(){ a = vec3(tuv, layer); l = uv; c = color; vec4 m = modelViewMatrix * vec4(position, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }',
+			fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec${model ? 3 : 2} l; in vec4 c; in float dd; out vec4 o;
+void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = texture(tex, vec3(a.xy, z - z2 * 1024.0)); ${glass || model ? '' : 'if (z2 > 0.5) t = mix(t, texture(tex, vec3(a.xy, z2)), c.a);'} ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * ${model ? 'l' : 'pow(texture(lm, l).rgb, vec3(2.2))'} * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
+		mats.push(m); return m;
+	};
+	const world = new THREE.Group(), far = new THREE.Group(), junk = [g], [nS, nG, sS, sG] = h.cn;
+	const idx = new THREE.BufferAttribute(new Uint32Array(allI.subarray(0, nS + nG)), 1); idx.setUsage(THREE.DynamicDrawUsage);
+	g.setIndex(idx); g.addGroup(0, nS, 0); g.addGroup(nS, nG, 1);
+	const mesh = new THREE.Mesh(g, [mat(false, false, fog), mat(true, false, fog)]); mesh.frustumCulled = false; world.add(mesh);
+	if (sS + sG) { const s = new THREE.BufferGeometry(); for (const n in g.attributes) s.setAttribute(n, g.attributes[n]); s.setIndex(new THREE.BufferAttribute(new Uint32Array(allI.subarray(nS + nG)), 1)); s.addGroup(0, sS, 0); s.addGroup(sS, sG, 1); const f = new THREE.Mesh(s, [mat(false, false, skyFog), mat(true, false, skyFog)]); f.frustumCulled = false; far.add(f); junk.push(s); }
+	const sets = [];
+	for (const [mi, at, n, sky] of M ? h.g : []) {
+		const [v0, nv, i0, ni, ns, unit] = h.m[mi], G = new THREE.InstancedBufferGeometry(), A = (n2, arr, c, norm, B = THREE.BufferAttribute) => G.setAttribute(n2, new B(arr, c, norm));
+		A('pos', M.p.subarray(v0 * 4, (v0 + nv) * 4), 4, false); const nn = new Int8Array(nv * 3); for (let i = 0; i < nv; i++) { nn[i * 3] = M.n[(v0 + i) * 4]; nn[i * 3 + 1] = M.n[(v0 + i) * 4 + 1]; nn[i * 3 + 2] = M.n[(v0 + i) * 4 + 2]; } A('normal', nn, 3, true);
+		G.setAttribute('tuv', new THREE.Float16BufferAttribute(M.u.slice(v0 * 2, (v0 + nv) * 2), 2)); A('color', M.c.subarray(v0 * 4, (v0 + nv) * 4), 4, true); G.setIndex(new THREE.BufferAttribute(M.i.subarray(i0, i0 + ni), 1)); G.addGroup(0, ns, 0); if (ni > ns) G.addGroup(ns, ni - ns, 1);
+		const F_ = new Float32Array(n * 8), L_ = new Uint8Array(n * 24), fb = new THREE.InstancedInterleavedBuffer(F_, 8, 1), lb = new THREE.InstancedInterleavedBuffer(L_, 24, 1); fb.setUsage(THREE.DynamicDrawUsage); lb.setUsage(THREE.DynamicDrawUsage);
+		G.setAttribute('iP', new THREE.InterleavedBufferAttribute(fb, 4, 0)); G.setAttribute('iQ', new THREE.InterleavedBufferAttribute(fb, 4, 4)); for (let c = 0; c < 6; c++) G.setAttribute('l' + c, new THREE.InterleavedBufferAttribute(lb, 4, c * 4, true));
+		const f = sky ? skyFog : fog, u = { unit: { value: unit } }, m = new THREE.Mesh(G, [mat(false, true, { ...f, ...u }), mat(true, true, { ...f, ...u })]); m.frustumCulled = false; (sky ? far : world).add(m); junk.push(G);
+		const fill = (ok) => { let c = 0; for (let i = at; i < at + n; i++) if (!ok || ok(i)) { const s = M.f, p = i * 8, w = c * 8; F_[w] = s[p]; F_[w + 1] = s[p + 1]; F_[w + 2] = s[p + 2]; F_[w + 3] = s[p + 7]; F_[w + 4] = s[p + 3]; F_[w + 5] = s[p + 4]; F_[w + 6] = s[p + 5]; F_[w + 7] = s[p + 6]; L_.set(M.l.subarray(i * 24, i * 24 + 24), c * 24); c++; } G.instanceCount = c; m.visible = c > 0; fb.needsUpdate = lb.needsUpdate = true; };
+		fill(); if (!sky) sets.push(fill);
+	}
+	// only what the map says can be seen from where the player (and the camera) is
+	let vis = null, seen = '';
+	const cull = (...eyes) => {
+		if (!vis) return;
+		const cs = [...new Set(eyes.map(vis.at))].filter((c) => c >= 0).sort(), key = cs.join();
+		if (key === seen) return; seen = key;
+		const bits = cs.length ? vis.see(cs) : null, ok = (L, O, i) => { for (let a = O[i]; a < O[i + 1]; a++) { const c = L[a]; if (bits[c >> 3] >> (c & 7) & 1) return true; } return O[i] === O[i + 1]; };
+		let w = 0, glassAt = -1; const D_ = idx.array;
+		for (let i = 0; i < h.it; i++) { if (itK[i] && glassAt < 0) glassAt = w; if (!bits || ok(itC, itO, i)) { D_.set(allI.subarray(itS[i], itS[i] + itN[i]), w); w += itN[i]; } }
+		if (glassAt < 0) glassAt = w;
+		g.clearGroups(); g.addGroup(0, glassAt, 0); if (w > glassAt) g.addGroup(glassAt, w - glassAt, 1); idx.clearUpdateRanges(); idx.addUpdateRange(0, w); idx.needsUpdate = true; g.setDrawRange(0, w);
+		for (const f of sets) f(bits && ((i) => ok(M.k, M.o, i)));
+	};
+	return { mesh: world, far, skyo: h.so, scale: h.ss || 16, fog, sky: h.sky, cull, setVis(x) { vis = x; seen = ''; }, get seen() { return [seen, g.drawRange.count, h.cn]; }, bright(x) { k.value = 2 * x; }, free() { junk.forEach((x) => x.dispose()); mats.forEach((x) => x.dispose()); t.dispose(); tex.dispose(); bmp.close?.(); } };
+}
+
+// the map's own "what can be seen from where" table
+async function loadVis(url) {
+	const r = await fetch(url); if (!r.ok) return null;
+	const b = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(), [nc, nn, nl, len] = new Uint32Array(b, 0, 4);
+	let o = 16; const P = new Float32Array(b, o, nn * 4); o += nn * 16; const C = new Int32Array(b, o, nn * 2); o += nn * 8; const R = new Uint32Array(b, o, nc); o += nc * 4; const L = new Int16Array(b, o, nl); o += nl * 2; const D_ = new Uint8Array(b, o, len), by = (nc + 7) >> 3;
+	return {
+		at(p) { let n = 0; while (n >= 0) n = C[n * 2 + (P[n * 4] * p[0] + P[n * 4 + 1] * p[1] + P[n * 4 + 2] * p[2] >= P[n * 4 + 3] ? 0 : 1)]; return L[-n - 1]; },
+		see(cs) { const out = new Uint8Array(by); for (const c of cs) { let i = R[c], w = 0; while (w < by && i < len) { const x = D_[i++]; if (x) out[w++] |= x; else w += D_[i++]; } out[c >> 3] |= 1 << (c & 7); } return out; },
+	};
+}
+
+// the map's sky: six pictures around you
+async function skyBox(url) {
+	const r = await fetch(url).catch(() => null); if (!r?.ok) return null;
+	const all = await createImageBitmap(await r.blob()), n = all.height, G = new THREE.Group();
+	const V = [(s, t) => [1, -s, t], (s, t) => [s, 1, t], (s, t) => [-1, s, t], (s, t) => [-s, -1, t], (s, t) => [-t, -s, 1], (s, t) => [t, -s, -1]];
+	V.forEach((f, i) => {
+		const c = document.createElement('canvas'); c.width = c.height = n; c.getContext('2d').drawImage(all, i * n, 0, n, n, 0, 0, n, n);
+		const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+		const g = new THREE.BufferGeometry(), p = []; for (const [s, u] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) { const [x, y, z] = f(s, u); p.push(-y * 100, z * 100, -x * 100); }
+		const e = 0.5 / n; g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([e, 1 - e, 1 - e, 1 - e, e, e, 1 - e, e], 2)); g.setIndex([0, 1, 2, 2, 1, 3]);
+		const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false })); m.renderOrder = -1; m.frustumCulled = false; G.add(m);
+	});
+	all.close?.(); G.free = () => G.children.forEach((m) => { m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); });
+	return G;
 }
 
 function skyDome(c) {
@@ -65,7 +129,7 @@ export async function open(box, o) {
 	box.innerHTML = `<div class="rv" tabindex="0"><canvas aria-label="3D replay"></canvas><p class="rload" role="status">Loading map…</p>
 ${overlay}</div>
 <div class="rbar"><button type="button" class="rp" aria-label="Play or pause">Pause</button><button type="button" class="rstep" data-step="-1" aria-label="One tick back">−1 tick</button><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rstep" data-step="1" aria-label="One tick forward">+1 tick</button><button type="button" class="rf" aria-label="Full screen">Full screen</button></div>
-<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true">Path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p>`;
+<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true">Path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p><div class="rsplits"></div>`;
 	const $ = (s) => box.querySelector(s), view = $('.rv'), load = $('.rload');
 	let dead = false, map = null, renderer = null;
 	const off = [], on = (t, e, f, op) => { t.addEventListener(e, f, op); off.push(() => t.removeEventListener(e, f, op)); };
@@ -73,16 +137,21 @@ ${overlay}</div>
 	(async () => {
 		const [m, rb] = await Promise.all([loadMap(o.map, (n, all) => { load.textContent = all ? `Loading map… ${Math.round(n / all * 100)}%` : `Loading map… ${(n / 1048576).toFixed(1)} MB`; }), bytes(o.bin)]);
 		map = m;
-		const fxd = await fetch(o.map.replace(/\.map.*/, '.fx.json?2')).then((r) => r.ok ? r.json() : {}).catch(() => ({}));
+		const fxd = await fetch(o.map.replace(/\.map.*/, '.fx.json?3')).then((r) => r.ok ? r.json() : {}).catch(() => ({}));
 		if (dead) return map.free();
 		const fr = await new Response(new Blob([rb]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 		if (dead) return;
 		const v = new DataView(fr), N = Math.floor(fr.byteLength / F), fps = o.fps || 50, pre = o.pre || 0, len = (N - 1) / fps;
 		const at = (i) => { const p = i * F; return [v.getFloat32(p, true), v.getFloat32(p + 4, true), v.getFloat32(p + 8, true), v.getUint16(p + 12, true) / 100, v.getInt16(p + 14, true) / 100, v.getUint8(p + 16)]; };
 		renderer = new THREE.WebGLRenderer({ canvas: $('canvas'), antialias: true, powerPreference: 'high-performance' });
-		const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(75, 16 / 9, 4, 60000), dome = skyDome(fxd.sky || map.sky);
+		const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(75, 16 / 9, 4, 60000), skyCam = new THREE.PerspectiveCamera(75, 16 / 9, 0.3, 40000), back = new THREE.Scene(), box6 = await skyBox(o.map.replace(/\.map/, '.sky')), dome = box6 || skyDome(map.sky);
+		loadVis(o.map.replace(/\.map/, '.vis')).then((x) => { if (x && !dead) map.setVis(x); }).catch(() => {});
+		if (box6) off.push(() => box6.free());
+		skyCam.rotation.order = 'YXZ'; renderer.autoClear = false;
+		// the far sky and its small scenery first, then the map over it
+		const draw = () => { const s = map.scale, a = map.skyo || [0, 0, 0]; skyCam.quaternion.copy(cam.quaternion); skyCam.fov = cam.fov; skyCam.aspect = cam.aspect; skyCam.updateProjectionMatrix(); skyCam.position.set(a[0] + cam.position.x / s, a[1] + cam.position.y / s, a[2] + cam.position.z / s); dome.position.copy(skyCam.position); renderer.clear(); renderer.render(back, skyCam); renderer.clearDepth(); renderer.render(scene, cam); };
 		cam.rotation.order = 'YXZ';
-		scene.add(dome, map.mesh);
+		back.add(dome, map.far); scene.add(map.mesh);
 		// the run's path, broken where a teleport happens
 		const pts = []; let q = at(0);
 		for (let i = 2; i < N; i += 2) { const p = at(i); if (Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 11000 / fps) pts.push(q[0], q[1] + 3, q[2], p[0], p[1] + 3, p[2]); q = p; }
@@ -95,6 +164,31 @@ ${overlay}</div>
 		scene.add(fig, new THREE.HemisphereLight(0xffffff, 0x777788, 2.6));
 		const A_ = analyse(v, N, fps, o.style || 0), efx = makeFx(fxd, scene, map.fog), fogs = fxd.fog ? fogTrack(fxd, at, N) : null; off.push(() => efx.free());
 		const hud = makeHud(box, A_, fps, () => { efx.group.visible = !!hudSet.fx; });
+		// beside another run
+		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = $('.rsplits'), sel = $('.rvs');
+		const showSplits = () => {
+			const st = cmp.mine.length > 1, r = cmp.run; if (!st) { spE.innerHTML = ''; return; }
+			let last = 0, lastB = 0; spE.innerHTML = `<h2>Stages</h2><table><thead><tr><th>Stage<th class="n">Stage time<th class="n">Run time${r ? '<th class="n x">Stage diff<th class="n">Time diff<th class="n x">Speed diff' : ''}</tr></thead><tbody>${cmp.mine.map((s, i) => { const b = cmp.sp[i], own = s.t - last, bo = b ? b.t - lastB : 0; last = s.t; if (b) lastB = b.t; return `<tr><td><button type="button" class="lk" data-t="${s.t - own}">${s.end ? 'Last stage' : 'Stage ' + s.n}</button><td class="n">${clock(own)}<td class="n">${clock(s.t)}${r ? b ? `<td class="n x ${good(own - bo)}">${sgn(own - bo, 3)}<td class="n ${good(s.t - b.t)}">${sgn(s.t - b.t, 3)}<td class="n x ${good(b.sp - s.sp)}">${sgn(s.sp - b.sp, 0)} u/s` : '<td class="n x">–<td class="n">–<td class="n x">–' : ''}</tr>`; }).join('')}</tbody></table>${r ? `<p class="dim">Compared with ${r.label}. Press a stage to jump to its start.</p>` : ''}`;
+			spE.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { t = +b.dataset.t + pre / fps; snap = true; shots = 0; view.scrollIntoView({ block: 'nearest' }); }; });
+		};
+		const compare = async (r) => {
+			cmp.run = cmp.at = null; cmp.sp = []; showSplits(); if (!r) return;
+			try {
+				const b = await bytes(r.bin), f = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); if (dead || sel.value !== String(rivals.indexOf(r))) return;
+				const run = new Run(f, r), bs = run.splits(o.zones); run.label = document.createElement('i'); run.label.textContent = `#${r.pos} ${r.name}`; run.label = run.label.innerHTML;
+				cmp.sp = cmp.mine.map((s) => bs.find((x) => x.n === s.n && !x.end === !s.end)); cmp.at = me.against(run, o.zones); cmp.run = run; cmp.pos = r.pos; showSplits();
+			} catch (e) { console.error(e); }
+		};
+		if (rivals.length) { $('.rcmp').hidden = false; for (const [i, r] of rivals.entries()) sel.add(new Option(`#${r.pos} ${r.name} (${clock(r.time)})`, i)); sel.add(new Option('Nobody', -1)); sel.onchange = () => compare(rivals[+sel.value]); }
+		let popKey = '';
+		const beside = (now, i) => { // everything from the run's time alone
+			const T = cmp.at ? cmp.at.T[i] : NaN, V = cmp.at ? cmp.at.V[i] : NaN, [a, b] = dfE.children;
+			a.textContent = T === T ? sgn(T, 2) + ' s' : ''; a.className = T === T ? good(Math.abs(T) < 0.005 ? 0 : T) : ''; b.textContent = V === V ? sgn(V, 0) + ' u/s' : ''; b.className = V === V ? good(Math.abs(V) < 0.5 ? 0 : -V) : '';
+			let n = -1; if (hudSet.pop) for (let q = 0; q < cmp.mine.length; q++) if (now >= cmp.mine[q].t - 0.004 && now < cmp.mine[q].t + 4) n = q;
+			const key = n < 0 ? '' : n + '|' + (cmp.run ? cmp.run.label : ''); if (key === popKey) return; popKey = key; popE.classList.toggle('on', n >= 0); if (n < 0) return;
+			const s = cmp.mine[n], c = cmp.sp[n], p = n ? cmp.mine[n - 1].t : 0, pc = n ? cmp.sp[n - 1]?.t : 0, own = s.t - p;
+			popE.innerHTML = `<b>${s.end ? 'Finish' : 'Stage ' + s.n}</b><span class="pt">${clock(s.t)}</span>${c ? `<span class="pd ${good(s.t - c.t)}">${sgn(s.t - c.t, 3)}</span>` : ''}${cmp.mine.length > 1 ? `<span>Stage ${clock(own)}${c && pc != null ? ` <i class="${good(own - c.t + pc)}">${sgn(own - c.t + pc, 3)}</i>` : ''}</span>` : ''}<span>${Math.round(s.sp)} u/s${c ? ` <i class="${good(c.sp - s.sp)}">${sgn(s.sp - c.sp, 0)}</i>` : ''}</span>${c ? `<small>vs #${cmp.pos} ${cmp.run.label.replace(/^#\d+ /, '')}</small>` : ''}`;
+		};
 		let t = Math.max(0, pre / fps - 0.5), play = true, rate = 1, mode = 'first', eyeH = STAND, fx = 0, fy = 0, dist = 260;
 		const seek = $('.rseek'), pb = $('.rp'), keys = [...box.querySelectorAll('.rkeys i')], tEl = $('.rt'), dEl = $('.rd'), help = $('.rhelp');
 		seek.max = len; load.remove();
@@ -145,7 +239,7 @@ ${overlay}</div>
 		off.push(() => eye.dispose());
 		const look = () => {
 			const show = [trail.visible, fig.visible, efx.group.visible]; trail.visible = fig.visible = efx.group.visible = false;
-			renderer.setRenderTarget(eye); renderer.render(scene, cam); renderer.readRenderTargetPixels(eye, 0, 0, 48, 27, px); renderer.setRenderTarget(null);
+			renderer.setRenderTarget(eye); draw(); renderer.readRenderTargetPixels(eye, 0, 0, 48, 27, px); renderer.setRenderTarget(null);
 			[trail.visible, fig.visible, efx.group.visible] = show;
 			for (let i = 0; i < lum.length; i++) lum[i] = Math.max(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) / 255; // (the strongest colour: neon stays its own colour)
 			lum.sort();
@@ -170,7 +264,7 @@ ${overlay}</div>
 				const yy = mode === 'chase' ? ry : fx, el = mode === 'chase' ? 0.32 : fy, r = mode === 'chase' ? 210 : dist;
 				cam.position.set(x + Math.sin(yy) * Math.cos(el) * r, y + 50 + Math.sin(el) * r, z + Math.cos(yy) * Math.cos(el) * r); cam.lookAt(x, y + 45, z);
 			}
-			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); hud(t);
+			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); hud(t); beside(t - pre / fps, i);
 			if (hudSet.duck) { dEl.textContent = fl & DUCKED ? 'Crouched' : 'Standing'; dEl.classList.toggle('on', !!(fl & DUCKED)); }
 			const g = fogs && hudSet.fog ? fxd.fog[fogs[i]] : 0; if (g) { map.fog.fogC.value.setRGB(g[0] / 255, g[1] / 255, g[2] / 255, THREE.SRGBColorSpace); map.fog.fogP.value.set(g[3], g[4], Math.min(1, g[5]), 0); } else map.fog.fogP.value.set(0, 1, 0, 0);
 			for (const e of keys) e.classList.toggle('on', !!(fl & +e.dataset.k));
@@ -178,10 +272,10 @@ ${overlay}</div>
 			if (shots++ % 12 === 0 || snap) { look(); if (snap) { expo = wantE; map.bright(expo); look(); snap = shots < 3; } }
 			expo += (wantE - expo) * Math.min(1, dt * 2.500); map.bright(expo);
 			if (o.debug && window.rdbg?.eye) { const e = window.rdbg.eye; cam.position.set(e[0], e[1], e[2]); cam.lookAt(e[3], e[4], e[5]); }
-			efx.step(t, cam, renderer.domElement.height); renderer.render(scene, cam);
+			efx.step(t, cam, renderer.domElement.height); map.cull([x, y + eyeH, z], cam.position.toArray()); draw();
 		};
-		requestAnimationFrame(frame);
-		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len, A_, t: () => t, cam, efx, fxd };
+		requestAnimationFrame(frame); showSplits(); if (rivals.length) compare(rivals[0]);
+		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len, A_, t: () => t, cam, efx, fxd, map, cmp };
 	})().catch((e) => { console.error(e); if (!dead) load.textContent = 'This replay could not load. Refresh the page to try again.'; });
 	return stop;
 }
@@ -277,19 +371,19 @@ function analyse(v, N, fps, style) {
 }
 const lastBefore = (l, q, get) => { let a = 0, b = l.length; while (a < b) { const c = (a + b) >> 1; if (get(l[c]) <= q) a = c + 1; else b = c; } return a ? l[a - 1] : null; };
 
-const HUD = [['time', 'Timer', 1], ['xy', 'XY speed', 1], ['z', 'Z speed', 0], ['duck', 'Crouched', 0], ['keys', 'Show keys', 1], ['mouse', 'Show mouse', 0], ['jhud', 'JHUD', 0], ['train', 'Strafe trainer', 0]], JOPT = [['jsync', 'Sync', 1], ['jss', 'Strafe speed', 0], ['jarr', 'Too fast / too slow', 0]], EFF = [['fx', 'Fire, motes, rain and snow', 1], ['fog', 'Fog', 1]];
+const HUD = [['time', 'Timer', 1], ['xy', 'XY speed', 1], ['z', 'Z speed', 0], ['duck', 'Crouched', 0], ['keys', 'Show keys', 1], ['mouse', 'Show mouse', 0], ['jhud', 'JHUD', 0], ['train', 'Strafe trainer', 0], ['diff', 'Time and speed difference', 1], ['pop', 'Stage popups', 1]], JOPT = [['jsync', 'Sync', 1], ['jss', 'Strafe speed', 0], ['jarr', 'Too fast / too slow', 0]], EFF = [['fx', 'Fire, motes, rain and snow', 1], ['fog', 'Fog', 1]];
 const hudSet = { gauge: 0 }; for (const [k, , d] of [...HUD, ...JOPT, ...EFF]) hudSet[k] = d;
 try { const s = JSON.parse(localStorage.getItem('strafe-replay') || '{}'); for (const k in hudSet) if (k in s) hudSet[k] = +!!s[k]; } catch { /* no saved settings */ }
 const hudHtml = () => {
 	const b = (l) => l.map(([k, t]) => `<button type="button" data-set="${k}" aria-pressed="${!!hudSet[k]}">${t}</button>`).join('');
-	return `<div class="rset" hidden><div role="group" aria-label="HUD"><b>HUD</b>${b(HUD)}</div><div role="group" aria-label="JHUD options" data-for="jhud"><b>JHUD</b>${b(JOPT)}</div><div role="group" aria-label="Strafe trainer look" data-for="train"><b>Trainer</b><button type="button" data-look="0">Lines</button><button type="button" data-look="1">Gauge</button></div><div role="group" aria-label="Map effects"><b>Effects</b>${b(EFF)}</div></div>`;
+	return `<div class="rset" hidden><div role="group" aria-label="HUD"><b>HUD</b>${b(HUD)}</div><div role="group" aria-label="JHUD options" data-for="jhud"><b>JHUD</b>${b(JOPT)}</div><div role="group" aria-label="Strafe trainer look" data-for="train"><b>Trainer</b><button type="button" data-look="0">Lines</button><button type="button" data-look="1">Gauge</button></div><div role="group" aria-label="Map effects"><b>Effects</b>${b(EFF)}</div><div class="rcmp" hidden><b>Compare</b><label>Compare with <select class="rvs"></select></label></div></div>`;
 };
 const lineSvg = `<svg class="rlines" viewBox="0 0 302 172" aria-hidden="true"><text x="151" y="32" text-anchor="middle"></text>${[64, 148].map((y) => [-1, 1].map((s) => [0, 1, 2, 3, 4, 5].map((i) => `<rect x="${140 + s * (22 + i * 23.4)}" y="${y - 1.5}" width="22" height="3"/>`).join('')).join('') + `<rect x="149.500" y="${y - 14}" width="3" height="24"/>`).join('')}<rect class="tk" x="149.500" y="96" width="3" height="24"/></svg>`;
 const gaugeSvg = `<svg class="rgauge" viewBox="0 0 200 100" aria-hidden="true"><defs><linearGradient id="rgg"><stop stop-color="#141eff"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#ff1919"/></linearGradient></defs><path d="M0 100a100 100 0 0 1 200 0z" fill="url(#rgg)"/><path d="M100 0v100" stroke="#00d23c" stroke-width="3"/><g class="nd"><path d="M93 100L99.500 5h1L107 100z"/><circle cx="100" cy="100" r="10"/></g></svg>`;
-const overlay = `<div class="rtop"></div>${lineSvg}${gaugeSvg}<div class="rjh"></div><div class="rhud"><b class="rt">0.000</b><span class="rsp"><span class="rs">0 u/s</span><span class="rz"></span></span><span class="rd"></span></div><div class="rin"><div class="rmouse" aria-hidden="true">${'<i></i>'.repeat(13)}<u></u></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>`;
+const overlay = `<div class="rpop" role="status"></div>${lineSvg}${gaugeSvg}<div class="rjh"></div><div class="rhud"><span class="rdf"><span></span><span></span></span><b class="rt">0.000</b><span class="rsp"><span class="rs">0 u/s</span><span class="rz"></span></span><span class="rd"></span></div><div class="rin"><div class="rmouse" aria-hidden="true">${'<i></i>'.repeat(13)}<u></u></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>`;
 
 function makeHud(box, A_, fps, onChange) {
-	const $ = (s) => box.querySelector(s), el = { time: $('.rt'), xy: $('.rs'), z: $('.rz'), duck: $('.rd'), keys: $('.rkeys'), mouse: $('.rmouse'), jhud: $('.rjh') }, lines = $('.rlines'), num = lines.querySelector('text'), tk = $('.tk'), gau = $('.rgauge'), nd = $('.nd'), dots = [...el.mouse.children].reverse();
+	const $ = (s) => box.querySelector(s), el = { time: $('.rt'), xy: $('.rs'), z: $('.rz'), duck: $('.rd'), keys: $('.rkeys'), mouse: $('.rmouse'), jhud: $('.rjh'), diff: $('.rdf'), pop: $('.rpop') }, lines = $('.rlines'), num = lines.querySelector('text'), tk = $('.tk'), gau = $('.rgauge'), nd = $('.nd'), dots = [...el.mouse.children].reverse();
 	const apply = () => {
 		for (const k in el) el[k].hidden = !hudSet[k];
 		lines.style.display = hudSet.train && !hudSet.gauge ? '' : 'none'; gau.style.display = hudSet.train && hudSet.gauge ? '' : 'none';
@@ -322,7 +416,8 @@ function makeHud(box, A_, fps, onChange) {
 			el.jhud.style.opacity = Math.max(0, Math.min(1, (1.2 - age) / 0.2));
 		}
 		if (hudSet.train && !hudSet.gauge) {
-			const a = lastBefore(A_.trainer, q, (x) => x[0]), age = a ? (q - a[0]) / (fps * 2) : 9;
+			let s = 0, c = 0; for (let i = 0; i < 4 && q - i >= 0 && A_.gauge[q - i] >= 0; i++) { s += A_.gauge[q - i]; c++; }
+			const a = c ? [q, Math.round(s / c)] : null, age = a ? 0 : 9;
 			lines.style.opacity = age < 0.4 ? 1 : 0;
 			if (age < 0.4) { const off = Math.abs(a[1] - 100); lines.style.fill = off <= 15 ? '#40ffeb' : off <= 30 ? '#28f028' : off <= 40 ? '#ff3c3c' : '#969696'; num.textContent = a[1]; tk.setAttribute('transform', `translate(${Math.max(-148, Math.min(148, (a[1] - 100) * 2.1))} 0)`); }
 		} else if (hudSet.train) {
@@ -331,6 +426,45 @@ function makeHud(box, A_, fps, onChange) {
 		}
 	};
 }
+
+// ---- this run beside another one (first place, or second when this is the record) ----
+const inZone = (z, x, y, zz) => { // zones are in studs, 16 units each. In one while your middle is over it, as in the game
+	x /= 16; y /= 16; zz /= 16; const a = z.min, b = z.max;
+	if (x < a[0] || x > b[0] || zz < a[2] || zz > b[2] || y > b[1] || y + 4.5 < a[1]) return false;
+	if (!z.poly) return true;
+	let c = false; for (let i = 0, j = z.poly.length - 1; i < z.poly.length; j = i++) { const [xi, yi] = z.poly[i], [xj, yj] = z.poly[j]; if ((yi > zz) !== (yj > zz) && x < (xj - xi) * (zz - yi) / (yj - yi) + xi) c = !c; }
+	return c;
+};
+class Run {
+	constructor(buf, o) { this.v = new DataView(buf); this.N = Math.floor(buf.byteLength / F); this.fps = o.fps || 50; this.pre = o.pre || 0; this.time = o.time; this.name = o.name; }
+	x(i) { return this.v.getFloat32(i * F, true); } y(i) { return this.v.getFloat32(i * F + 4, true); } z(i) { return this.v.getFloat32(i * F + 8, true); }
+	sp(i) { let m = 0; for (let k = Math.max(1, i - 2); k <= Math.min(i, this.N - 1); k++) { const s = Math.hypot(this.x(k) - this.x(k - 1), this.z(k) - this.z(k - 1)) * this.fps; if (s < 6000) m = Math.max(m, s); } return m; }
+	at(i) { return (i - this.pre) / this.fps; }
+	// where each stage ends: [{n, t: run time, f: frame, sp: speed arriving}], the finish last
+	splits(zones) {
+		if (this._s) return this._s;
+		const st = (zones || []).filter((z) => z.type === 'stage').sort((a, b) => a.n - b.n), out = [], last = Math.min(this.N - 1, Math.round(this.pre + this.time * this.fps)); let n = 1;
+		if (st.length) for (let i = this.pre; i <= last; i++) { const p = [this.x(i), this.y(i), this.z(i)]; for (const z of st) if (z.n > n && inZone(z, ...p)) { out.push({ n: z.n - 1, t: this.at(i), f: i, sp: this.sp(i - 1) }); n = z.n; break; } }
+		out.push({ n: st.length ? n : 0, t: this.time, f: last, sp: this.sp(last - 1), end: true });
+		return this._s = out;
+	}
+	// at every frame: how far behind b (seconds) and how much faster (u/s) at the same place on the map
+	against(b, zones) {
+		const T = new Float32Array(this.N).fill(NaN), V = new Float32Array(this.N).fill(NaN), end = Math.min(this.N, Math.round(this.pre + this.time * this.fps) + 1), bs = b.splits(zones), as = this.splits(zones); let j = b.pre, k = 0;
+		const d2 = (i, m) => (this.x(i) - b.x(m)) ** 2 + (this.y(i) - b.y(m)) ** 2 + (this.z(i) - b.z(m)) ** 2;
+		for (let i = this.pre; i < end; i++) {
+			while (k < as.length && as[k].f <= i) { const m = bs.find((s) => s.n === as[k].n && !s.end === !as[k].end); if (m) j = Math.max(b.pre, m.f); k++; } // (a stage's start: both are at the same place)
+			const find = (lo, hi) => { let best = 1e18, at = j; for (let m = Math.max(b.pre, lo); m <= Math.min(b.N - 1, hi); m++) { const d = d2(i, m); if (d < best) { best = d; at = m; } } return [best, at]; };
+			let [d, m] = find(j - Math.round(b.fps * 0.2), j + Math.round(b.fps * 0.8)); if (d > 250000) { const w = find(j - b.fps, j + Math.round(b.fps * 6)); if (w[0] < d * 0.5) [d, m] = w; }
+			if (d > 1440000) continue;
+			j = m; let f = m;
+			for (const s of [-1, 1]) { const n = m + s; if (n < b.pre || n >= b.N) continue; const ax = b.x(n) - b.x(m), ay = b.y(n) - b.y(m), az = b.z(n) - b.z(m), L = ax * ax + ay * ay + az * az; if (L < 1 || L > 16384) continue; const u = ((this.x(i) - b.x(m)) * ax + (this.y(i) - b.y(m)) * ay + (this.z(i) - b.z(m)) * az) / L; if (u > 0) { f = m + s * Math.min(u, 0.5); break; } }
+			T[i] = this.at(i) - b.at(f); const s1 = i > 0 ? Math.hypot(this.x(i) - this.x(i - 1), this.z(i) - this.z(i - 1)) * this.fps : 0, s2 = m > 0 ? Math.hypot(b.x(m) - b.x(m - 1), b.z(m) - b.z(m - 1)) * b.fps : 0; if (s1 < 6000 && s2 < 6000) V[i] = s1 - s2;
+		}
+		return { T, V };
+	}
+}
+const sgn = (x, d) => { const r = Math.abs(x).toFixed(d); return (+r === 0 ? '±' : x < 0 ? '−' : '+') + r; }, good = (x) => x < 0 ? 'gd' : x > 0 ? 'bd' : '';
 // ---- the map's effects. Every particle's place comes from the time alone, so they pause, slow down and step with the run ----
 function makeFx(fx, scene, fog) {
 	const T_ = { value: 0 }, H = { value: 700 }, eyeP = { value: new THREE.Vector3() }, group = new THREE.Group(), junk = [], L = [[], []]; // [glowing, plain]
