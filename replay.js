@@ -35,7 +35,7 @@ async function loadMap(url, onPart) {
 	g.addGroup(0, h.s, 0); g.addGroup(h.s, h.i - h.s, 1);
 	const mesh = new THREE.Mesh(g, [solid, glass]);
 	mesh.frustumCulled = false;
-	return { mesh, sky: h.sky, free() { g.dispose(); t.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
+	return { mesh, sky: h.sky, bright(k) { solid.color.setScalar(2 * k); glass.color.setScalar(2 * k); }, free() { g.dispose(); t.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
 }
 
 function skyDome(c) {
@@ -71,7 +71,7 @@ export async function open(box, o) {
 		scene.add(dome, map.mesh);
 		// the run's path, broken where a teleport happens
 		const pts = []; let q = at(0);
-		for (let i = 2; i < N; i += 2) { const p = at(i); if (Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 400) pts.push(q[0], q[1] + 3, q[2], p[0], p[1] + 3, p[2]); q = p; }
+		for (let i = 2; i < N; i += 2) { const p = at(i); if (Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 11000 / fps) pts.push(q[0], q[1] + 3, q[2], p[0], p[1] + 3, p[2]); q = p; }
 		const pg = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
 		const trail = new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ color: 0xff5a68 })); trail.frustumCulled = false; scene.add(trail);
 		// the player: a simple figure
@@ -86,7 +86,7 @@ export async function open(box, o) {
 		const setMode = (x) => { mode = x; fx = 0; fy = 0.25; box.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === x)); help.textContent = x === 'free' ? 'Drag to look around the player. Scroll or pinch to zoom.' : matchMedia('(pointer: coarse)').matches ? '' : 'Space: play or pause. Left and right arrows: 2 seconds back or forward.'; };
 		setMode('first');
 		pb.onclick = () => setPlay(!play);
-		seek.oninput = () => { t = +seek.value; };
+		seek.oninput = () => { t = +seek.value; snap = true; shots = 0; };
 		box.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setMode(b.dataset.view); });
 		box.querySelectorAll('[data-rate]').forEach((b) => { b.onclick = () => { rate = +b.dataset.rate; box.querySelectorAll('[data-rate]').forEach((c) => c.setAttribute('aria-pressed', c === b)); }; });
 		$('.rtrail').onclick = (e) => { trail.visible = !trail.visible; e.currentTarget.setAttribute('aria-pressed', trail.visible); };
@@ -112,6 +112,19 @@ export async function open(box, o) {
 		on(view, 'wheel', (e) => { if (mode !== 'free') return; dist = Math.max(80, Math.min(4000, dist * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
 		const size = () => { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false); cam.aspect = w / h; cam.fov = 2 * Math.atan(Math.tan(Math.PI / 4) * 0.75 * Math.max(1, (4 / 3) / cam.aspect)) * 180 / Math.PI; cam.updateProjectionMatrix(); };
 		const rz = new ResizeObserver(size); rz.observe(view); off.push(() => rz.disconnect()); size();
+		// brightness follows what is on screen: dark rooms are shown brighter, like eyes getting used to them
+		const eye = new THREE.WebGLRenderTarget(48, 27), px = new Uint8Array(48 * 27 * 4), lum = new Float32Array(48 * 27);
+		let expo = 1, wantE = 1, shots = 0, snap = true;
+		off.push(() => eye.dispose());
+		const look = () => {
+			const show = [trail.visible, fig.visible]; trail.visible = fig.visible = false;
+			renderer.setRenderTarget(eye); renderer.render(scene, cam); renderer.readRenderTargetPixels(eye, 0, 0, 48, 27, px); renderer.setRenderTarget(null);
+			[trail.visible, fig.visible] = show;
+			for (let i = 0; i < lum.length; i++) lum[i] = Math.max(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) / 255; // (the strongest colour: neon stays its own colour)
+			lum.sort();
+			const p = lum[Math.floor(lum.length * 0.8)];
+			wantE = Math.max(1, Math.min(7, p > 0.9 ? expo * 0.7 : expo * 0.2 / Math.max(p, 0.004)));
+		};
 		let last = performance.now(), sp = 0;
 		const frame = (now) => {
 			if (dead) return;
@@ -120,7 +133,7 @@ export async function open(box, o) {
 			const dt = Math.max(0, Math.min(0.1, (now - last) / 1000)); last = now;
 			if (play) { t += dt * rate; if (t >= len) { t = len; setPlay(false); } }
 			const f = Math.max(0, Math.min(t * fps, N - 1)), i = Math.min(Math.floor(f), Math.max(0, N - 2)), k = f - i, a = at(i), b = at(Math.min(i + 1, N - 1));
-			const jump = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > 200, m = jump ? 0 : k, L = (x) => a[x] + (b[x] - a[x]) * m;
+			const jump = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > 5500 / fps, m = jump ? 0 : k, L = (x) => a[x] + (b[x] - a[x]) * m;
 			const x = L(0), y = L(1), z = L(2), yaw = a[3] + (jump ? 0 : ((b[3] - a[3] + 540) % 360 - 180) * k), pitch = L(4), fl = a[5];
 			if (!jump) { const c = at(Math.max(0, i - 1)), d = Math.hypot(b[0] - c[0], b[2] - c[2]) * fps / (i > 0 ? 2 : 1); if (d < 6000) sp = d; }
 			const want = fl & DUCKED ? DUCK : STAND; eyeH += (want - eyeH) * Math.min(1, dt * 14);
@@ -134,6 +147,8 @@ export async function open(box, o) {
 			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); sEl.textContent = Math.round(sp) + ' u/s';
 			for (const e of keys) e.classList.toggle('on', !!(fl & +e.dataset.k));
 			if (document.activeElement !== seek || play) seek.value = t;
+			if (shots++ % 12 === 0 || snap) { look(); if (snap) { expo = wantE; map.bright(expo); look(); snap = shots < 3; } }
+			expo += (wantE - expo) * Math.min(1, dt * 2.500); map.bright(expo);
 			renderer.render(scene, cam);
 		};
 		requestAnimationFrame(frame);
