@@ -28,7 +28,7 @@ async function loadMap(url, onPart) {
 	const t = new THREE.Texture(bmp);
 	t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
 	// the baked light is stored at half strength; a vertex colour is the texture's average colour (sRGB)
-	const fix = (m) => { m.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n vColor.rgb = pow(vColor.rgb, vec3(2.2));'); }; return m; };
+	const fix = (m) => { m.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n vColor.rgb = pow(vColor.rgb, vec3(2.2));'); s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight /= max(1.0, max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b)));\n#include <opaque_fragment>'); }; return m; };
 	const two = new THREE.Color(2, 2, 2);
 	const solid = fix(new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: two }));
 	const glass = fix(new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: two, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
