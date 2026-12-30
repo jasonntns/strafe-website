@@ -38,16 +38,17 @@ async function loadMap(url, onPart) {
 	sheet.close?.();
 	const tex = new THREE.DataArrayTexture(all, S, S, h.n);
 	tex.format = THREE.RGBAFormat; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true; tex.anisotropy = 8; tex.needsUpdate = true;
+	const fog = { fogC: { value: new THREE.Color(0) }, fogP: { value: new THREE.Vector4(0, 1, 0, 0) } }; // start, end, how thick at most
 	const k = { value: 2 }; // (the baked light is stored at half strength)
-	const mat = (glass) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k }, transparent: glass, depthWrite: !glass, side: glass ? THREE.DoubleSide : THREE.FrontSide,
-		vertexShader: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; void main(){ a = vec3(tuv, layer); l = uv; c = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-		fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; in vec3 a; in vec2 l; in vec4 c; out vec4 o;
-void main(){ vec4 t = texture(tex, vec3(a.xy, floor(a.z + 0.5))); ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * pow(texture(lm, l).rgb, vec3(2.2)) * k; q /= max(1.0, max(q.r, max(q.g, q.b))); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
+	const mat = (glass) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k, ...fog }, transparent: glass, depthWrite: !glass, side: glass ? THREE.DoubleSide : THREE.FrontSide,
+		vertexShader: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; out float dd; void main(){ a = vec3(tuv, layer); l = uv; c = color; vec4 m = modelViewMatrix * vec4(position, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }',
+		fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec2 l; in vec4 c; in float dd; out vec4 o;
+void main(){ vec4 t = texture(tex, vec3(a.xy, floor(a.z + 0.5))); ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * pow(texture(lm, l).rgb, vec3(2.2)) * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
 	const solid = mat(false), glass = mat(true);
 	g.addGroup(0, h.s, 0); g.addGroup(h.s, h.i - h.s, 1);
 	const mesh = new THREE.Mesh(g, [solid, glass]);
 	mesh.frustumCulled = false;
-	return { mesh, sky: h.sky, bright(x) { k.value = 2 * x; }, free() { g.dispose(); t.dispose(); tex.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
+	return { mesh, fog, sky: h.sky, bright(x) { k.value = 2 * x; }, free() { g.dispose(); t.dispose(); tex.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
 }
 
 function skyDome(c) {
@@ -62,9 +63,9 @@ function skyDome(c) {
 
 export async function open(box, o) {
 	box.innerHTML = `<div class="rv" tabindex="0"><canvas aria-label="3D replay"></canvas><p class="rload" role="status">Loading map…</p>
-<div class="rhud"><b class="rt">0.000</b><span class="rs">0 u/s</span></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>
-<div class="rbar"><button type="button" class="rp" aria-label="Play or pause">Pause</button><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rf" aria-label="Full screen">Full screen</button></div>
-<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true">Path</button></div><p class="dim rhelp"></p>`;
+${overlay}</div>
+<div class="rbar"><button type="button" class="rp" aria-label="Play or pause">Pause</button><button type="button" class="rstep" data-step="-1" aria-label="One tick back">−1 tick</button><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rstep" data-step="1" aria-label="One tick forward">+1 tick</button><button type="button" class="rf" aria-label="Full screen">Full screen</button></div>
+<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true">Path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p>`;
 	const $ = (s) => box.querySelector(s), view = $('.rv'), load = $('.rload');
 	let dead = false, map = null, renderer = null;
 	const off = [], on = (t, e, f, op) => { t.addEventListener(e, f, op); off.push(() => t.removeEventListener(e, f, op)); };
@@ -72,13 +73,14 @@ export async function open(box, o) {
 	(async () => {
 		const [m, rb] = await Promise.all([loadMap(o.map, (n, all) => { load.textContent = all ? `Loading map… ${Math.round(n / all * 100)}%` : `Loading map… ${(n / 1048576).toFixed(1)} MB`; }), bytes(o.bin)]);
 		map = m;
+		const fxd = await fetch(o.map.replace(/\.map.*/, '.fx.json?2')).then((r) => r.ok ? r.json() : {}).catch(() => ({}));
 		if (dead) return map.free();
 		const fr = await new Response(new Blob([rb]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 		if (dead) return;
 		const v = new DataView(fr), N = Math.floor(fr.byteLength / F), fps = o.fps || 50, pre = o.pre || 0, len = (N - 1) / fps;
 		const at = (i) => { const p = i * F; return [v.getFloat32(p, true), v.getFloat32(p + 4, true), v.getFloat32(p + 8, true), v.getUint16(p + 12, true) / 100, v.getInt16(p + 14, true) / 100, v.getUint8(p + 16)]; };
 		renderer = new THREE.WebGLRenderer({ canvas: $('canvas'), antialias: true, powerPreference: 'high-performance' });
-		const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(75, 16 / 9, 4, 60000), dome = skyDome(map.sky);
+		const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(75, 16 / 9, 4, 60000), dome = skyDome(fxd.sky || map.sky);
 		cam.rotation.order = 'YXZ';
 		scene.add(dome, map.mesh);
 		// the run's path, broken where a teleport happens
@@ -91,12 +93,22 @@ export async function open(box, o) {
 		const part = (w, h, d, x, y, mat) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y, 0); fig.add(b); };
 		part(9, 24, 9, -5, 12, legs); part(9, 24, 9, 5, 12, legs); part(20, 24, 10, 0, 36, shirt); part(6, 22, 8, -13.500, 36, skin); part(6, 22, 8, 13.500, 36, skin); part(12, 12, 12, 0, 55, skin);
 		scene.add(fig, new THREE.HemisphereLight(0xffffff, 0x777788, 2.6));
+		const A_ = analyse(v, N, fps, o.style || 0), efx = makeFx(fxd, scene, map.fog), fogs = fxd.fog ? fogTrack(fxd, at, N) : null; off.push(() => efx.free());
+		const hud = makeHud(box, A_, fps, () => { efx.group.visible = !!hudSet.fx; });
 		let t = Math.max(0, pre / fps - 0.5), play = true, rate = 1, mode = 'first', eyeH = STAND, fx = 0, fy = 0, dist = 260;
-		const seek = $('.rseek'), pb = $('.rp'), keys = [...box.querySelectorAll('.rkeys i')], tEl = $('.rt'), sEl = $('.rs'), help = $('.rhelp');
+		const seek = $('.rseek'), pb = $('.rp'), keys = [...box.querySelectorAll('.rkeys i')], tEl = $('.rt'), dEl = $('.rd'), help = $('.rhelp');
 		seek.max = len; load.remove();
 		const setPlay = (x) => { if (x && t >= len) t = 0; play = x; pb.textContent = x ? 'Pause' : 'Play'; };
-		const setMode = (x) => { mode = x; fx = 0; fy = 0.25; box.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === x)); help.textContent = x === 'free' ? 'Drag to look around the player. Scroll or pinch to zoom.' : matchMedia('(pointer: coarse)').matches ? '' : 'Space: play or pause. Left and right arrows: 2 seconds back or forward.'; };
+		const setMode = (x) => { mode = x; fx = 0; fy = 0.25; box.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === x)); help.textContent = x === 'free' ? 'Drag to look around the player. Scroll or pinch to zoom.' : matchMedia('(pointer: coarse)').matches ? '' : 'Space: play or pause. Left and right arrows: one tick back or forward (hold to keep going). Shift and an arrow: 1 second.'; };
 		setMode('first');
+		const jumpTo = (x) => { t = Math.max(0, Math.min(len, x)); }, step = (n) => { setPlay(false); jumpTo((Math.round(t * fps * 2) + n) / (fps * 2)); };
+		box.querySelectorAll('.rstep').forEach((b) => { // hold the button to keep stepping
+			let h = 0; const end = () => { clearTimeout(h); clearInterval(h); };
+			on(b, 'pointerdown', (e) => { if (e.button) return; step(+b.dataset.step); h = setTimeout(() => { h = setInterval(() => step(+b.dataset.step), 60); }, 350); });
+			for (const n of ['pointerup', 'pointerleave', 'pointercancel']) on(b, n, end);
+			on(b, 'click', (e) => { if (!e.detail) step(+b.dataset.step); }); on(b, 'contextmenu', (e) => e.preventDefault()); off.push(end);
+		});
+		$('.rcog').onclick = (e) => { const p = $('.rset'); p.hidden = !p.hidden; e.currentTarget.setAttribute('aria-expanded', !p.hidden); };
 		pb.onclick = () => setPlay(!play);
 		seek.oninput = () => { t = +seek.value; snap = true; shots = 0; };
 		box.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setMode(b.dataset.view); });
@@ -106,9 +118,12 @@ export async function open(box, o) {
 		if (!box.requestFullscreen) fs.hidden = true;
 		fs.onclick = () => (full() ? document.exitFullscreen() : box.requestFullscreen()).catch(() => {});
 		on(document, 'fullscreenchange', () => { fs.textContent = full() ? 'Exit full screen' : 'Full screen'; });
-		on(box, 'keydown', (e) => {
-			if (e.target.tagName === 'BUTTON' && e.code === 'Space') return;
-			if (e.code === 'Space') { setPlay(!play); e.preventDefault(); } else if (e.code === 'ArrowLeft') { t = Math.max(0, t - 2); e.preventDefault(); } else if (e.code === 'ArrowRight') { t = Math.min(len, t + 2); e.preventDefault(); }
+		// a clicked button lets go of the keyboard again, so Space always means play or pause
+		on(box, 'click', (e) => { if (e.detail) e.target.closest('button')?.blur(); }); on(seek, 'pointerup', () => seek.blur());
+		on(document, 'keydown', (e) => {
+			if (!box.isConnected || e.ctrlKey || e.metaKey || e.altKey || (e.target !== seek && e.target.closest?.('input, select, textarea, [contenteditable]'))) return;
+			if (e.code === 'Space') { if (e.target.closest?.('button, a, summary')) return; if (!e.repeat) setPlay(!play); } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') { const n = e.code === 'ArrowLeft' ? -1 : 1; if (e.shiftKey) jumpTo(t + n); else step(n); } else return;
+			e.preventDefault();
 		});
 		// free look: one finger or the mouse turns, two fingers or the wheel zoom
 		const ptr = new Map(); let pinch = 0;
@@ -129,15 +144,15 @@ export async function open(box, o) {
 		let expo = 1, wantE = 1, shots = 0, snap = true;
 		off.push(() => eye.dispose());
 		const look = () => {
-			const show = [trail.visible, fig.visible]; trail.visible = fig.visible = false;
+			const show = [trail.visible, fig.visible, efx.group.visible]; trail.visible = fig.visible = efx.group.visible = false;
 			renderer.setRenderTarget(eye); renderer.render(scene, cam); renderer.readRenderTargetPixels(eye, 0, 0, 48, 27, px); renderer.setRenderTarget(null);
-			[trail.visible, fig.visible] = show;
+			[trail.visible, fig.visible, efx.group.visible] = show;
 			for (let i = 0; i < lum.length; i++) lum[i] = Math.max(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) / 255; // (the strongest colour: neon stays its own colour)
 			lum.sort();
 			const p = lum[Math.floor(lum.length * 0.8)];
 			wantE = Math.max(1, Math.min(7, p > 0.9 ? expo * 0.7 : expo * 0.2 / Math.max(p, 0.004)));
 		};
-		let last = performance.now(), sp = 0;
+		let last = performance.now();
 		const frame = (now) => {
 			if (dead) return;
 			if (!box.isConnected) return stop();
@@ -147,8 +162,7 @@ export async function open(box, o) {
 			const f = Math.max(0, Math.min(t * fps, N - 1)), i = Math.min(Math.floor(f), Math.max(0, N - 2)), k = f - i, a = at(i), b = at(Math.min(i + 1, N - 1));
 			const jump = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > 5500 / fps, m = jump ? 0 : k, L = (x) => a[x] + (b[x] - a[x]) * m;
 			const x = L(0), y = L(1), z = L(2), yaw = a[3] + (jump ? 0 : ((b[3] - a[3] + 540) % 360 - 180) * k), pitch = L(4), fl = a[5];
-			if (!jump) { const c = at(Math.max(0, i - 1)), d = Math.hypot(b[0] - c[0], b[2] - c[2]) * fps / (i > 0 ? 2 : 1); if (d < 6000) sp = d; }
-			const want = fl & DUCKED ? DUCK : STAND; eyeH += (want - eyeH) * Math.min(1, dt * 14);
+			const want = fl & DUCKED ? DUCK : STAND; eyeH += (want - eyeH) * Math.min(1, (play ? dt * rate : 1) * 14);
 			const ry = yaw * Math.PI / 180, rp = -pitch * Math.PI / 180;
 			fig.visible = mode !== 'first'; fig.position.set(x, y, z); fig.rotation.y = ry; fig.scale.y = fl & DUCKED ? 0.75 : 1;
 			if (mode === 'first') { cam.position.set(x, y + eyeH, z); cam.rotation.set(rp, ry, 0); }
@@ -156,15 +170,223 @@ export async function open(box, o) {
 				const yy = mode === 'chase' ? ry : fx, el = mode === 'chase' ? 0.32 : fy, r = mode === 'chase' ? 210 : dist;
 				cam.position.set(x + Math.sin(yy) * Math.cos(el) * r, y + 50 + Math.sin(el) * r, z + Math.cos(yy) * Math.cos(el) * r); cam.lookAt(x, y + 45, z);
 			}
-			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); sEl.textContent = Math.round(sp) + ' u/s';
+			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); hud(t);
+			if (hudSet.duck) { dEl.textContent = fl & DUCKED ? 'Crouched' : 'Standing'; dEl.classList.toggle('on', !!(fl & DUCKED)); }
+			const g = fogs && hudSet.fog ? fxd.fog[fogs[i]] : 0; if (g) { map.fog.fogC.value.setRGB(g[0] / 255, g[1] / 255, g[2] / 255, THREE.SRGBColorSpace); map.fog.fogP.value.set(g[3], g[4], Math.min(1, g[5]), 0); } else map.fog.fogP.value.set(0, 1, 0, 0);
 			for (const e of keys) e.classList.toggle('on', !!(fl & +e.dataset.k));
 			if (document.activeElement !== seek || play) seek.value = t;
 			if (shots++ % 12 === 0 || snap) { look(); if (snap) { expo = wantE; map.bright(expo); look(); snap = shots < 3; } }
 			expo += (wantE - expo) * Math.min(1, dt * 2.500); map.bright(expo);
-			renderer.render(scene, cam);
+			if (o.debug && window.rdbg?.eye) { const e = window.rdbg.eye; cam.position.set(e[0], e[1], e[2]); cam.lookAt(e[3], e[4], e[5]); }
+			efx.step(t, cam, renderer.domElement.height); renderer.render(scene, cam);
 		};
 		requestAnimationFrame(frame);
-		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len };
+		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len, A_, t: () => t, cam, efx, fxd };
 	})().catch((e) => { console.error(e); if (!dead) load.textContent = 'This replay could not load. Refresh the page to try again.'; });
 	return stop;
+}
+// ---- the run's numbers, worked out tick by tick the way the game does it (a replay keeps every second tick) ----
+const G_ = 128, RAD = Math.PI / 180, turn = (a, b) => ((b - a + 540) % 360 + 360) % 360 - 180;
+const JVAL = [[280, 282, 287], [366, 370, 375], [438, 442, 450], [500, 505, 515], [555, 560, 570], [605, 610, 620], [655, 665, 675], [700, 710, 725], [740, 750, 765], [780, 790, 805], [810, 820, 840], [850, 860, 875], [880, 900, 900], [910, 920, 935], [945, 955, 965], [970, 980, 1000]];
+const JRB = JVAL.map((v, n) => n ? v.map((x, k) => Math.sqrt(201.6 ** 2 + (x * x - JVAL[0][k] ** 2) * 0.963)) : [190, 197, 200.5]);
+function analyse(v, N, fps, style) {
+	const X = (i) => v.getFloat32(i * F, true), Y = (i) => v.getFloat32(i * F + 4, true), Z = (i) => v.getFloat32(i * F + 8, true), YAW = (i) => v.getUint16(i * F + 12, true) / 100, PIT = (i) => v.getInt16(i * F + 14, true) / 100, FL = (i) => v.getUint8(i * F + 16);
+	const dt = 1 / (fps * 2), rb = style === 12, grav = rb ? 1120 : style === 8 ? 480 : 800, cap = rb ? 30.24 : 30, g = -grav / (fps * fps), T = N * 2;
+	const xy = new Float32Array(T), zs = new Float32Array(T), gauge = new Float32Array(T), jumps = [], trainer = [], mouse = new Float32Array(N * 2);
+	const tele = (i) => Math.hypot(X(i) - X(i - 1), Y(i) - Y(i - 1), Z(i) - Z(i - 1)) > 128;
+	// mouse: the view's turning speed, 420 degrees a second = the edge of the pad
+	{ let mx = 0, my = 0; const k = 1 - Math.exp(-18 / fps), c = (a) => Math.max(-1, Math.min(1, a)); for (let i = 1; i < N; i++) { let a = turn(YAW(i - 1), YAW(i)), b = PIT(i) - PIT(i - 1); if (Math.abs(a) > 60 || Math.abs(b) > 60) a = b = 0; mx += (c(-a * fps / 420) - mx) * k; my += (c(b * fps / 420) - my) * k; mouse[i * 2] = mx; mouse[i * 2 + 1] = my; } }
+	const isJump = (i) => {
+		if (i < 2 || i >= N) return false;
+		const y2 = Y(i - 2), y1 = Y(i - 1), y = Y(i), a = FL(i - 2), b = FL(i - 1), c = FL(i), vi = (y1 - y2) * fps, vo = (y - y1) * fps, wg = b & G_, ng = c & G_;
+		if (!((vo > 80 && vo - vi > 150) || (wg && !ng && y > y1)) || (wg && ng)) return false;
+		const d0 = !!(a & DUCKED), d1 = !!(b & DUCKED), d2 = !!(c & DUCKED);
+		if (d0 !== d1 || d1 !== d2) { const lift = 8.5 * fps, fall = 800 / fps; for (let p = 0; p <= +(d0 !== d1); p++) for (let q = 0; q <= +(d1 !== d2); q++) if (Math.abs(vo + q * (d2 ? -lift : lift) - (vi + p * (d1 ? -lift : lift) - fall)) < 40) return false; }
+		return true;
+	};
+	const broken = (k) => k < 2 || k >= N || Math.abs(Y(k) - 2 * Y(k - 1) + Y(k - 2) - g) > 0.12;
+	const jumpTick = (i) => isJump(i) ? (broken(i + 1) ? 2 : 1) : isJump(i + 1) && !(FL(i) & G_) && broken(i) ? 2 : 0;
+	const wish = (yaw, f, s) => { const n = Math.hypot(f, s); if (!n) return null; const a = yaw * RAD, S_ = Math.sin(a), C = Math.cos(a); return [(-S_ * f + C * s) / n, (-C * f - S_ * s) / n]; };
+	const m = [0, 0, 0, 0];
+	const two = (ax, az, w1, w2) => { // two ticks of air strafing
+		let x = ax, z = az;
+		if (w1) { const a = cap - (x * w1[0] + z * w1[1]); if (a > 0) { x += w1[0] * a; z += w1[1] * a; } }
+		m[0] = x; m[1] = z;
+		if (w2) { const a = cap - (x * w2[0] + z * w2[1]); if (a > 0) { x += w2[0] * a; z += w2[1] * a; } }
+		m[2] = x; m[3] = z;
+	};
+	const keys = (f) => [(f & W ? 1 : 0) - (f & S ? 1 : 0), (f & D ? 1 : 0) - (f & A ? 1 : 0)];
+	let jv = null, jlast = -100, J, tr;
+	const newJ = () => { J = { n: 0, st: 0, raw: 0, og: 0, sy: 0, tn: 0, tp: 0, ly: null, diff: false }; }, newT = () => { tr = { og: 0, last: null, sum: 0, n: 0 }; };
+	newJ(); newT();
+	const gain = (vx, vz, w) => { J.st++; if (!w) return; const c = vx * w[0] + vz * w[1]; if (c < cap) { const k = (cap - Math.abs(c)) / cap; J.raw += k; if (k > 0) J.sy++; } };
+	for (let i = 1; i < N; i++) {
+		const sx = (X(i) - X(i - 1)) * fps, sz = (Z(i) - Z(i - 1)) * fps, f1 = FL(i - 1), f = FL(i), wasG = !!(f1 & G_), nowG = !!(f & G_), a = i * 2 - 2, cut = tele(i) || (i > 1 && tele(i - 1));
+		let vy = (Y(i) - Y(i - 1)) * fps;
+		if (!wasG && !nowG && (f1 ^ f) & DUCKED) { const u = vy + (f & DUCKED ? -8.5 : 8.5) * fps, p = a ? zs[a - 1] : 0; if (Math.abs(u - p) < Math.abs(vy - p)) vy = u; } // (crouching in the air moves your feet)
+		if (cut || i < 2) { if (cut) { newJ(); newT(); jv = null; } xy[a] = xy[a + 1] = tele(i) ? 0 : Math.hypot(sx, sz); zs[a] = zs[a + 1] = tele(i) ? 0 : vy; gauge[a] = gauge[a + 1] = -1; continue; }
+		const k1 = keys(f1), k2 = keys(f), ya = YAW(i - 1), yb = YAW(i), dy = turn(ya, yb), w2 = wish(yb, ...k2), walk = wasG && nowG, same = k1[0] === k2[0] && k1[1] === k2[1];
+		let v0 = null, v1, ve, y1 = ya + dy / 2, kk = k2;
+		if (jv && !walk) {
+			// the aim on the tick in between that ends exactly where the player really was
+			let best = 1e9, bq = 0, b = null;
+			const go = (q, k) => { two(jv[0], jv[1], wish(ya + dy / 2 + q, ...k), w2); const e = Math.hypot((m[0] + m[2]) / 2 - sx, (m[1] + m[3]) / 2 - sz) + Math.abs(q) * 0.01; if (e < best) { best = e; bq = q; b = [m[0], m[1], m[2], m[3], k]; } };
+			const RR = Math.max(3, Math.abs(dy)); let st = RR / 10;
+			for (const k of same ? [k2] : [k2, k1, [0, 0]]) for (let q = -10; q <= 10; q++) go(q / 10 * RR, k);
+			for (let r = 0; r < 5; r++) { const q0 = bq, k0 = b[4]; for (let q = -4; q <= 4; q++) go(q0 + q / 4 * st, k0); st /= 3; }
+			const ex = sx - (b[0] + b[2]) / 2, ez = sz - (b[1] + b[3]) / 2;
+			if (Math.hypot(ex, ez) <= 4) { v0 = jv; v1 = [b[0], b[1]]; ve = [b[2] + ex, b[3] + ez]; y1 += bq; kk = b[4]; }
+		}
+		if (!v0) {
+			let be = 1e9;
+			for (const k of same ? [k2] : [k2, k1]) {
+				const w1 = wish(y1, ...k); let q = jv ? [...jv] : [(X(i - 1) - X(i - 2)) * fps, (Z(i - 1) - Z(i - 2)) * fps];
+				for (let r = 0; r < 4; r++) { two(q[0], q[1], w1, w2); q = [q[0] + sx - (m[0] + m[2]) / 2, q[1] + sz - (m[1] + m[3]) / 2]; }
+				two(q[0], q[1], w1, w2); const e = jv ? Math.hypot(q[0] - jv[0], q[1] - jv[1]) : 0;
+				if (e < be) { be = e; v0 = q; v1 = [m[0], m[1]]; ve = [m[2], m[3]]; kk = k; }
+			}
+		}
+		jv = walk ? null : ve;
+		const jt = i - jlast >= 3 ? jumpTick(i) : 0; if (jt) jlast = i;
+		const avg = Math.hypot(sx, sz), prevZ = zs[a - 1];
+		for (let h = 1; h < 3; h++) {
+			const q = a + h - 1, vv = h === 1 ? v0 : v1, jn = jt === h, gnd = jn || (wasG && (h === 1 || nowG)), yaw = h === 1 ? y1 : yb, w = h === 1 ? wish(y1, ...kk) : w2, sp = Math.hypot(vv[0], vv[1]);
+			xy[q] = walk ? avg : sp; zs[q] = walk ? vy : h === 1 && !jt && !wasG && Math.abs(vy - prevZ) < 60 ? (vy + prevZ) / 2 : vy;
+			// JHUD
+			const all = Math.hypot(sp, jn ? 0 : vy), wa = all > 30 ? Math.asin(30 / all) / RAD : NaN, yd = Math.abs(J.ly == null ? 0 : turn(J.ly, yaw));
+			if (gnd) {
+				if (J.og > 10) { J.n = J.st = J.raw = J.sy = J.tn = J.tp = 0; }
+				J.og++;
+				if (jn) { if (J.tn > J.tp) J.diff = true; else if (J.tn < J.tp) J.diff = false; gain(vv[0], vv[1], w); J.og = 0; }
+			} else { J.tn += yd; if (wa === wa) J.tp += wa; gain(vv[0], vv[1], w); J.og = 0; }
+			J.ly = yaw;
+			if (jn && !(J.n > 0 && J.st <= 0)) {
+				J.n++; jumps.push({ q, n: J.n, v: sp, gain: J.raw / J.st * 100, sync: J.sy / J.st * 100, pct: J.tn / J.tp * 100, fast: J.diff });
+				J.raw = J.st = J.sy = J.tn = J.tp = 0;
+			}
+			// strafe trainer: how fast the view turns, in % of the perfect turn
+			const d = tr.last == null ? 0 : turn(tr.last, yaw); let og = false;
+			if (tr.og < 5 && gnd) tr.og++; else if (!gnd) tr.og = 0; else og = true;
+			const cur = Math.abs(d) / (og ? 1.18446555905 : Math.atan(30 / Math.max(sp, 1)) / RAD) * 100, still = gnd && sp < 10;
+			tr.last = yaw; gauge[q] = still ? -1 : cur;
+			if (tr.n < 8) { tr.sum += cur; tr.n++; } else { if (!still) trainer.push([q, Math.round(tr.sum / tr.n)]); tr.sum = tr.n = 0; }
+		}
+	}
+	xy[T - 2] = xy[T - 1] = xy[T - 3] || 0;
+	return { xy, zs, gauge, jumps, trainer, mouse, rb };
+}
+const lastBefore = (l, q, get) => { let a = 0, b = l.length; while (a < b) { const c = (a + b) >> 1; if (get(l[c]) <= q) a = c + 1; else b = c; } return a ? l[a - 1] : null; };
+
+const HUD = [['time', 'Timer', 1], ['xy', 'XY speed', 1], ['z', 'Z speed', 0], ['duck', 'Crouched', 0], ['keys', 'Show keys', 1], ['mouse', 'Show mouse', 0], ['jhud', 'JHUD', 0], ['train', 'Strafe trainer', 0]], JOPT = [['jsync', 'Sync', 1], ['jss', 'Strafe speed', 0], ['jarr', 'Too fast / too slow', 0]], EFF = [['fx', 'Fire, motes, rain and snow', 1], ['fog', 'Fog', 1]];
+const hudSet = { gauge: 0 }; for (const [k, , d] of [...HUD, ...JOPT, ...EFF]) hudSet[k] = d;
+try { const s = JSON.parse(localStorage.getItem('strafe-replay') || '{}'); for (const k in hudSet) if (k in s) hudSet[k] = +!!s[k]; } catch { /* no saved settings */ }
+const hudHtml = () => {
+	const b = (l) => l.map(([k, t]) => `<button type="button" data-set="${k}" aria-pressed="${!!hudSet[k]}">${t}</button>`).join('');
+	return `<div class="rset" hidden><div role="group" aria-label="HUD"><b>HUD</b>${b(HUD)}</div><div role="group" aria-label="JHUD options" data-for="jhud"><b>JHUD</b>${b(JOPT)}</div><div role="group" aria-label="Strafe trainer look" data-for="train"><b>Trainer</b><button type="button" data-look="0">Lines</button><button type="button" data-look="1">Gauge</button></div><div role="group" aria-label="Map effects"><b>Effects</b>${b(EFF)}</div></div>`;
+};
+const lineSvg = `<svg class="rlines" viewBox="0 0 302 172" aria-hidden="true"><text x="151" y="32" text-anchor="middle"></text>${[64, 148].map((y) => [-1, 1].map((s) => [0, 1, 2, 3, 4, 5].map((i) => `<rect x="${140 + s * (22 + i * 23.4)}" y="${y - 1.5}" width="22" height="3"/>`).join('')).join('') + `<rect x="149.500" y="${y - 14}" width="3" height="24"/>`).join('')}<rect class="tk" x="149.500" y="96" width="3" height="24"/></svg>`;
+const gaugeSvg = `<svg class="rgauge" viewBox="0 0 200 100" aria-hidden="true"><defs><linearGradient id="rgg"><stop stop-color="#141eff"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#ff1919"/></linearGradient></defs><path d="M0 100a100 100 0 0 1 200 0z" fill="url(#rgg)"/><path d="M100 0v100" stroke="#00d23c" stroke-width="3"/><g class="nd"><path d="M93 100L99.500 5h1L107 100z"/><circle cx="100" cy="100" r="10"/></g></svg>`;
+const overlay = `<div class="rtop"></div>${lineSvg}${gaugeSvg}<div class="rjh"></div><div class="rhud"><b class="rt">0.000</b><span class="rsp"><span class="rs">0 u/s</span><span class="rz"></span></span><span class="rd"></span></div><div class="rin"><div class="rmouse" aria-hidden="true">${'<i></i>'.repeat(13)}<u></u></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>`;
+
+function makeHud(box, A_, fps, onChange) {
+	const $ = (s) => box.querySelector(s), el = { time: $('.rt'), xy: $('.rs'), z: $('.rz'), duck: $('.rd'), keys: $('.rkeys'), mouse: $('.rmouse'), jhud: $('.rjh') }, lines = $('.rlines'), num = lines.querySelector('text'), tk = $('.tk'), gau = $('.rgauge'), nd = $('.nd'), dots = [...el.mouse.children].reverse();
+	const apply = () => {
+		for (const k in el) el[k].hidden = !hudSet[k];
+		lines.style.display = hudSet.train && !hudSet.gauge ? '' : 'none'; gau.style.display = hudSet.train && hudSet.gauge ? '' : 'none';
+		box.querySelectorAll('[data-set]').forEach((b) => b.setAttribute('aria-pressed', !!hudSet[b.dataset.set]));
+		box.querySelectorAll('[data-look]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.look === hudSet.gauge));
+		box.querySelectorAll('[data-for]').forEach((b) => { b.hidden = !hudSet[b.dataset.for]; });
+		try { localStorage.setItem('strafe-replay', JSON.stringify(hudSet)); } catch { /* private window */ }
+		onChange();
+	};
+	box.querySelectorAll('[data-set]').forEach((b) => { b.onclick = () => { hudSet[b.dataset.set] = +!hudSet[b.dataset.set]; apply(); }; });
+	box.querySelectorAll('[data-look]').forEach((b) => { b.onclick = () => { hudSet.gauge = +b.dataset.look; apply(); }; });
+	apply();
+	const J = { q: -1, key: '' };
+	return (t) => { // everything comes from the time alone, so stepping and jumping around show the same numbers
+		const q = Math.max(0, Math.min(A_.xy.length - 1, Math.floor(t * fps * 2 + 0.01)));
+		if (hudSet.xy) el.xy.textContent = Math.round(A_.xy[q]) + ' u/s';
+		if (hudSet.z) { const z = Math.round(A_.zs[q]); el.z.textContent = 'Z ' + (z > 0 ? '+' : z < 0 ? '−' : '') + Math.abs(z); }
+		if (hudSet.mouse) { const f = Math.min(t * fps, A_.mouse.length / 2 - 1), R = (g) => { g = Math.max(0, g); const i = Math.floor(g), k = g - i, n = Math.min(i + 1, A_.mouse.length / 2 - 1); return [A_.mouse[i * 2] + (A_.mouse[n * 2] - A_.mouse[i * 2]) * k, A_.mouse[i * 2 + 1] + (A_.mouse[n * 2 + 1] - A_.mouse[i * 2 + 1]) * k]; }; dots.forEach((d, i) => { const p = R(f - i * fps / 30); d.style.left = 50 + p[0] * 45 + '%'; d.style.top = 50 + p[1] * 45 + '%'; }); }
+		if (hudSet.jhud) {
+			const j = lastBefore(A_.jumps, q, (x) => x.q), age = j ? (q - j.q) / (fps * 2) : 9, key = j ? j.q + '|' + hudSet.jsync + hudSet.jss + hudSet.jarr : '';
+			if (key !== J.key) {
+				J.key = key;
+				if (j) {
+					const by = j.n <= 6 || j.n === 16, V = by ? (A_.rb ? JRB : JVAL)[j.n - 1] : [60, 70, 80], x = by ? j.v : j.gain;
+					el.jhud.style.color = x < V[0] ? '#ff3b3b' : x < V[1] ? '#ffa500' : x < V[2] ? '#00ff00' : '#00ffff';
+					const l2 = j.n > 1 && j.gain === j.gain ? (hudSet.jarr && j.fast ? '▼ ' : '') + j.gain.toFixed(2) + (hudSet.jsync ? ' ' + j.sync.toFixed(2) : '') + '%' + (hudSet.jarr && !j.fast ? ' ▲' : '') : '';
+					el.jhud.textContent = `${j.n}: ${Math.floor(j.v)}${hudSet.jss && j.pct === j.pct && j.n > 1 ? ` (${j.pct.toFixed(0)}%)` : ''}\n${l2}`;
+				}
+			}
+			el.jhud.style.opacity = Math.max(0, Math.min(1, (1.2 - age) / 0.2));
+		}
+		if (hudSet.train && !hudSet.gauge) {
+			const a = lastBefore(A_.trainer, q, (x) => x[0]), age = a ? (q - a[0]) / (fps * 2) : 9;
+			lines.style.opacity = age < 0.4 ? 1 : 0;
+			if (age < 0.4) { const off = Math.abs(a[1] - 100); lines.style.fill = off <= 15 ? '#40ffeb' : off <= 30 ? '#28f028' : off <= 40 ? '#ff3c3c' : '#969696'; num.textContent = a[1]; tk.setAttribute('transform', `translate(${Math.max(-148, Math.min(148, (a[1] - 100) * 2.1))} 0)`); }
+		} else if (hudSet.train) {
+			let e = 0, w = 0, k = 0.35; for (let i = 0; i < 14 && q - i >= 0; i++) { const g = A_.gauge[q - i]; if (g < 0) break; e += Math.min(g, 400) * k; w += k; k *= 0.65; }
+			nd.setAttribute('transform', `rotate(${w ? Math.max(-1, Math.min(1, (e / w - 100) / 100)) * 90 : -90} 100 100)`);
+		}
+	};
+}
+// ---- the map's effects. Every particle's place comes from the time alone, so they pause, slow down and step with the run ----
+function makeFx(fx, scene, fog) {
+	const T_ = { value: 0 }, H = { value: 700 }, eyeP = { value: new THREE.Vector3() }, group = new THREE.Group(), junk = [], L = [[], []]; // [glowing, plain]
+	const rnd = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+	// place, box size, speed, colour+alpha, start size / end size / life / how far you see it, kind + seed + wander
+	const add = (k, n, p, box, vel, col, a, s0, s1, life, far, kind, wander) => { for (let i = 0; i < n; i++) L[k].push([...p, ...box, ...vel, col[0] / 255, col[1] / 255, col[2] / 255, a, s0, s1, life * (0.8 + rnd() * 0.4), far, kind, rnd() * 1000, wander]); };
+	for (const [x, y, z, h] of fx.fire || []) {
+		add(0, 34, [x, y + h * 0.08, z], [h * 0.55, h * 0.1, h * 0.55], [0, h * 1.5, 0], [255, 255, 255], 0.36, h * 0.34, h * 0.14, 0.7, 0, 1, h * 0.1);
+		add(1, 4, [x, y + h * 0.7, z], [h * 0.2, 1, h * 0.2], [0, h * 0.7, 0], [90, 90, 90], 0.12, h * 0.3, h * 0.9, 1.800, 0, 2, h * 0.15);
+	}
+	for (const [x, y, z, vx, vy, vz, life, rate, s0, s1, sp, side, r, g, b, a, glow] of fx.puff || []) add(glow ? 0 : 1, Math.max(1, Math.min(60, Math.round(rate * life))), [x, y, z], [sp * 2, 0, sp * 2], [vx, vy, vz], [r, g, b], a * (glow ? 1 : 0.35), s0 * (glow ? 2 : 1.500), s1 * (glow ? 2 : 1.500), life, 0, 2, side * life);
+	const want = (d) => d[0] === 2 ? Math.min(70, Math.max(6, d[4] * d[5] * d[6] / 1e6 * 3)) : d[0] === 1 ? Math.min(90, d[10] * d[11] * 0.2) : Math.min(1500, d[10] * d[11]), sum = (fx.dust || []).reduce((s, d) => s + want(d), 0), less = Math.min(1, 26000 / Math.max(1, sum));
+	for (const d of fx.dust || []) {
+		const [k, x, y, z, w, h, e, r, g, b, , life, s0, s1, sp, a, far] = d, n = Math.max(1, Math.round(want(d) * less));
+		if (k === 0) add(0, n, [x, y, z], [w, h, e], [0, 0, 0], [r, g, b], w > 60000 ? 0.9 : Math.min(1, a) * 0.6, (s0 + s1) * 0.055, (s0 + s1) * 0.055, life, w > 60000 ? -1 : far, 0, sp * life);
+		else if (k === 3) add(0, n, [x, y, z], [w, h, e], [0, sp, 0], [r, g, b], 1, 2, 2, life, 0, 0, sp * 0.5);
+		else add(1, n, [x, y, z], [w, h, e], [0, 0, 0], [r, g, b], Math.min(1, a) * (k === 1 ? 0.35 : 0.16), s0 * 1.4, s1 * 1.4, life, 0, 2, sp * life);
+	}
+	for (const [x, y, z, s, r, g, b, a] of fx.glow || []) add(0, 1, [x, y, z], [0, 0, 0], [0, 0, 0], [r, g, b], Math.min(1, a) * 0.45, s, s, 1, 0, 3, 0);
+	const quad = new THREE.PlaneGeometry(1, 1), NAMES = [['a', 3], ['bx', 3], ['v', 3], ['co', 4], ['s', 4], ['kd', 3]];
+	junk.push(quad);
+	L.forEach((l, g) => {
+		if (!l.length) return;
+		const G = new THREE.InstancedBufferGeometry(); G.index = quad.index; G.setAttribute('position', quad.attributes.position); G.instanceCount = l.length;
+		let o = 0; for (const [n, w] of NAMES) { const A_ = new Float32Array(l.length * w); l.forEach((p, i) => { for (let c = 0; c < w; c++) A_[i * w + c] = p[o + c]; }); G.setAttribute(n, new THREE.InstancedBufferAttribute(A_, w)); o += w; }
+		const M = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: g ? THREE.NormalBlending : THREE.AdditiveBlending, uniforms: { T: T_, H, ...fog },
+			vertexShader: `attribute vec3 a, bx, v, kd; attribute vec4 co, s; uniform float T, H; uniform vec4 fogP; varying vec2 u; varying vec4 c; varying float kk;
+vec3 rn(float q){ return fract(sin(vec3(q, q + 17.31, q + 41.77)) * vec3(43758.547, 22578.146, 19642.349)); }
+void main(){ float k = kd.x, t = T / s.z + kd.y, n = floor(t), f = k > 2.5 ? 0.5 : fract(t); vec3 r = rn(kd.y * 7.13 + mod(n, 512.0) * 1.37), w = rn(kd.y * 3.71 + mod(n, 512.0) * 2.11 + 5.0) - 0.5;
+vec3 b = (r - 0.5) * bx; if (k > 0.5 && k < 1.5) b.xz *= 1.0 - 0.75 * f; vec3 p = a + b + v * f * s.z + w * 2.0 * kd.z * f; vec4 m = modelViewMatrix * vec4(p, 1.0); float d = max(1.0, -m.z), px = 2.0 * d / (H * projectionMatrix[1][1]), z = mix(s.x, s.y, f), al = co.a;
+if (k < 0.5) { al *= sin(3.1416 * f); if (s.w > 0.0) al *= clamp((s.w * 1.15 - d) / (s.w * 0.3), 0.0, 1.0); if (z < px * 2.5) { z = px * 2.5; } } else if (k < 1.5) al *= min(1.0, f * 8.0) * (1.0 - f * f); else if (k < 2.5) al *= min(1.0, f * 5.0) * (1.0 - f) * clamp((d - 20.0) / 120.0, 0.0, 1.0); else al *= clamp((d - 16.0) / 60.0, 0.0, 1.0);
+if (s.w >= 0.0) al *= 1.0 - fogP.z * clamp((d - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0);
+vec3 q = co.rgb; if (k > 0.5 && k < 1.5) q = mix(vec3(1.0, 0.72, 0.28), vec3(1.0, 0.24, 0.03), smoothstep(0.05, 0.7, f));
+u = position.xy * 2.0; c = vec4(q, al); kk = k; { float q2 = min(1.0, 50000.0 / length(m.xyz)); m.xyz *= q2; z *= q2; } m.xy += position.xy * z; gl_Position = al < 0.004 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * m; }`,
+			fragmentShader: 'varying vec2 u; varying vec4 c; varying float kk; void main(){ float r = 1.0 - length(u); if (r <= 0.0) discard; gl_FragColor = vec4(c.rgb, c.a * (kk < 0.5 ? smoothstep(0.0, 0.6, r) : r * r * (3.0 - 2.0 * r))); }' });
+		const mesh = new THREE.Mesh(G, M); mesh.frustumCulled = false; mesh.renderOrder = 2; group.add(mesh); junk.push(G, M);
+	});
+	// rain and snow: a cloud of drops that follows the camera, shown only inside the map's own boxes
+	const skies = [];
+	for (const [type, x0, y0, z0, x1, y1, z1, r, g, b] of fx.rain || []) {
+		const snow = type !== 0, n = snow ? 1600 : 1400, S_ = snow ? 1100 : 1300, G = new THREE.BufferGeometry(), P = new Float32Array(n * (snow ? 1 : 2) * 3), E_ = new Float32Array(n * (snow ? 1 : 2));
+		for (let i = 0; i < n; i++) { const p = [rnd(), rnd(), rnd()]; if (snow) P.set(p, i * 3); else { P.set(p, i * 6); P.set(p, i * 6 + 3); E_[i * 2 + 1] = 1; } }
+		G.setAttribute('position', new THREE.BufferAttribute(P, 3)); G.setAttribute('e', new THREE.BufferAttribute(E_, 1));
+		const M = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { T: T_, H, eyeP, lo: { value: new THREE.Vector3(x0, y0, z0) }, hi: { value: new THREE.Vector3(x1, y1, z1) }, c: { value: snow ? new THREE.Vector3(1, 1, 1) : new THREE.Vector3(0.62 + r / 800, 0.66 + g / 800, 0.72 + b / 800) } },
+			vertexShader: `attribute float e; uniform float T, H; uniform vec3 eyeP, lo, hi; varying float al; void main(){ float S = ${S_}.0; vec3 v = ${snow ? 'vec3(sin(position.x * 40.0) * 18.0, -70.0 - position.y * 50.0, cos(position.z * 40.0) * 18.0)' : 'vec3(20.0, -900.0, 10.0)'}; vec3 p = position * S + v * mod(T, 4096.0); p = mod(p - eyeP + S * 0.5, S) + eyeP - S * 0.5;
+bool inn = all(greaterThan(p, lo)) && all(lessThan(p, hi)); p.y += e * 26.0; vec4 m = modelViewMatrix * vec4(p, 1.0); float d = max(1.0, -m.z); al = inn ? clamp((S * 0.5 - d) / 200.0, 0.0, 1.0) * clamp(d / 40.0, 0.0, 1.0) : 0.0; gl_PointSize = max(1.5, 4.0 * H * projectionMatrix[1][1] * 0.5 / d); gl_Position = inn ? projectionMatrix * m : vec4(2.0, 2.0, 2.0, 1.0); }`,
+			fragmentShader: `uniform vec3 c; varying float al; void main(){ ${snow ? 'float r = 1.0 - length(gl_PointCoord * 2.0 - 1.0); if (r <= 0.0) discard; gl_FragColor = vec4(c, al * 0.85 * min(1.0, r * 2.0));' : 'gl_FragColor = vec4(c, al * 0.28);'} }` });
+		const o = snow ? new THREE.Points(G, M) : new THREE.LineSegments(G, M); o.frustumCulled = false; o.renderOrder = 2; group.add(o); junk.push(G, M); skies.push([o, x0, y0, z0, x1, y1, z1, S_ / 2]);
+	}
+	scene.add(group);
+	return { group, step(t, cam, h) { T_.value = t; H.value = h; eyeP.value.copy(cam.position); const p = cam.position; for (const [o, a, b, c, d, e, f, s] of skies) o.visible = p.x > a - s && p.x < d + s && p.y > b - s && p.y < e + s && p.z > c - s && p.z < f + s; }, free() { junk.forEach((x) => x.dispose()); } };
+}
+// which of the map's fogs is on at every frame: triggers on the way switch it
+function fogTrack(fx, at, N) {
+	const o = new Int8Array(N).fill(fx.fog0 || 0); if (!fx.fogt?.length) return o;
+	let k = fx.fog0 || 0; const inn = fx.fogt.map(() => false);
+	for (let i = 0; i < N; i++) { const [x, y, z] = at(i); fx.fogt.forEach((b, n) => { const q = x > b[0] - 16 && x < b[3] + 16 && z > b[2] - 16 && z < b[5] + 16 && y + 72 > b[1] && y < b[4]; if (q && !inn[n]) k = b[6]; inn[n] = q; }); o[i] = k; }
+	return o;
 }
