@@ -24,18 +24,30 @@ async function loadMap(url, onPart) {
 	g.setIndex(new THREE.BufferAttribute(new Uint32Array(raw, o, h.i), 1)); o += h.i * 4;
 	g.setAttribute('uv', new THREE.BufferAttribute(new Uint16Array(raw, o, h.v * 2), 2, true)); o += h.v * 4;
 	g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(raw, o, h.v * 4), 4, true));
-	const bmp = await createImageBitmap(new Blob([b.subarray(4 + zl)], { type: 'image/webp' }), { colorSpaceConversion: 'none' });
+	o += h.v * 4;
+	g.setAttribute('tuv', new THREE.BufferAttribute(new Float32Array(raw, o, h.v * 2), 2)); o += h.v * 8;
+	g.setAttribute('layer', new THREE.BufferAttribute(new Float32Array(raw, o, h.v), 1));
+	const pic = (a, z) => createImageBitmap(new Blob([b.subarray(a, z)], { type: 'image/webp' }), { colorSpaceConversion: 'none' });
+	const lz = 4 + zl + h.l, [bmp, sheet] = await Promise.all([pic(4 + zl, lz), pic(lz, lz + h.t)]);
 	const t = new THREE.Texture(bmp);
-	t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
-	// the baked light is stored at half strength; a vertex colour is the texture's average colour (sRGB)
-	const fix = (m) => { m.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n vColor.rgb = pow(vColor.rgb, vec3(2.2));'); s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight /= max(1.0, max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b)));\n#include <opaque_fragment>'); }; return m; };
-	const two = new THREE.Color(2, 2, 2);
-	const solid = fix(new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: two }));
-	const glass = fix(new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: two, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+	t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
+	// the map's textures: one square layer each, cut from the sheet
+	const S = h.px, cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), all = new Uint8Array(h.n * S * S * 4), cols = Math.floor(sheet.width / S);
+	cv.width = cv.height = S;
+	for (let i = 0; i < h.n; i++) { cx.clearRect(0, 0, S, S); cx.drawImage(sheet, i % cols * S, Math.floor(i / cols) * S, S, S, 0, 0, S, S); all.set(cx.getImageData(0, 0, S, S).data, i * S * S * 4); }
+	sheet.close?.();
+	const tex = new THREE.DataArrayTexture(all, S, S, h.n);
+	tex.format = THREE.RGBAFormat; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true; tex.anisotropy = 8; tex.needsUpdate = true;
+	const k = { value: 2 }; // (the baked light is stored at half strength)
+	const mat = (glass) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k }, transparent: glass, depthWrite: !glass, side: glass ? THREE.DoubleSide : THREE.FrontSide,
+		vertexShader: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; void main(){ a = vec3(tuv, layer); l = uv; c = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+		fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; in vec3 a; in vec2 l; in vec4 c; out vec4 o;
+void main(){ vec4 t = texture(tex, vec3(a.xy, floor(a.z + 0.5))); ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * pow(texture(lm, l).rgb, vec3(2.2)) * k; q /= max(1.0, max(q.r, max(q.g, q.b))); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
+	const solid = mat(false), glass = mat(true);
 	g.addGroup(0, h.s, 0); g.addGroup(h.s, h.i - h.s, 1);
 	const mesh = new THREE.Mesh(g, [solid, glass]);
 	mesh.frustumCulled = false;
-	return { mesh, sky: h.sky, bright(k) { solid.color.setScalar(2 * k); glass.color.setScalar(2 * k); }, free() { g.dispose(); t.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
+	return { mesh, sky: h.sky, bright(x) { k.value = 2 * x; }, free() { g.dispose(); t.dispose(); tex.dispose(); solid.dispose(); glass.dispose(); bmp.close?.(); } };
 }
 
 function skyDome(c) {
