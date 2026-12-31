@@ -31,7 +31,8 @@ async function loadMap(url, onPart) {
 	const itS = take(Uint32Array, h.it), itN = take(Uint32Array, h.it), itO = take(Uint32Array, h.it + 1), itK = take(Uint32Array, h.it), itC = take(Uint16Array, h.il), M = h.m && { p: take(Int16Array, h.mv * 4), n: take(Int8Array, h.mv * 4), u: take(Uint16Array, h.mv * 2), c: take(Uint8Array, h.mv * 4), i: take(Uint32Array, h.mx), f: take(Float32Array, h.mi * 8), l: take(Uint8Array, h.mi * 24), o: take(Uint32Array, h.mi + 1), k: take(Uint16Array, h.ml) };
 	const pic = (a, z) => createImageBitmap(new Blob([b.subarray(a, z)], { type: 'image/webp' }), { colorSpaceConversion: 'none' });
 	const lz = 4 + zl + h.l, [bmp, sheet] = await Promise.all([pic(4 + zl, lz), pic(lz, lz + h.t)]);
-	const t = new THREE.Texture(bmp);
+	const t = new THREE.Texture(bmp), flat = { value: 0 }; // a map made without baked light is all black here: light it evenly instead, like the game does
+	{ const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0, 64, 64); const d = x.getImageData(0, 0, 64, 64).data; let m = 0; for (let i = 0; i < d.length; i += 4) m += d[i] + d[i + 1] + d[i + 2]; if (m / (64 * 64 * 3) < 0.5) flat.value = 0.23; }
 	t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
 	// the map's textures: one square layer each, cut from the sheet
 	const S = h.px, cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), all = new Uint8Array(h.n * S * S * 4), G = h.pg || 0, Z = S + 2 * G, cols = Math.floor(sheet.width / Z);
@@ -47,13 +48,13 @@ async function loadMap(url, onPart) {
 	const mats = [];
 	// what: the map itself, or a model and its copies (light from six sides for each copy)
 	const mat = (glass, model, f) => {
-		const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, lg: { value: h.lg || 2.2 }, k, ...f }, transparent: glass, depthWrite: !glass, side: glass || model ? THREE.DoubleSide : THREE.FrontSide,
+		const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, lg: { value: h.lg || 2.2 }, k, flat_: flat, ...f }, transparent: glass, depthWrite: !glass, side: glass || model ? THREE.DoubleSide : THREE.FrontSide,
 			vertexShader: model ? `in vec4 iP; in vec4 iQ; in vec4 l0; in vec4 l1; in vec4 l2; in vec4 l3; in vec4 l4; in vec4 l5; in vec2 tuv; in vec4 color; in vec4 pos; uniform float unit; out vec3 a; out vec3 l; out vec4 c; out float dd;
 vec3 rot(vec3 v){ return v + 2.0 * cross(iQ.xyz, cross(iQ.xyz, v) + iQ.w * v); }
 void main(){ vec3 n = normalize(rot(normal)), w = n * n; float ul = step(4096.0, pos.w); a = vec3(tuv, pos.w - 4096.0 * ul); c = color; l = w.x * pow(n.x > 0.0 ? l0.rgb : l1.rgb, vec3(2.2)) + w.y * pow(n.y > 0.0 ? l2.rgb : l3.rgb, vec3(2.2)) + w.z * pow(n.z > 0.0 ? l4.rgb : l5.rgb, vec3(2.2)); l = mix(l, vec3(0.5), ul); vec4 m = modelViewMatrix * vec4(rot(pos.xyz * unit) * iP.w + iP.xyz, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }`
 				: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; out float dd; void main(){ a = vec3(tuv, layer); l = uv; c = color; vec4 m = modelViewMatrix * vec4(position, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }',
-			fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k, lg; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec${model ? 3 : 2} l; in vec4 c; in float dd; out vec4 o;
-void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = texture(tex, vec3(a.xy, z - z2 * 1024.0)); ${glass || model ? '' : 'if (z2 > 0.5) t = mix(t, texture(tex, vec3(a.xy, z2)), c.a);'} ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * ${model ? 'l' : 'pow(texture(lm, l).rgb, vec3(lg))'} * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
+			fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k, lg, flat_; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec${model ? 3 : 2} l; in vec4 c; in float dd; out vec4 o;
+void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = texture(tex, vec3(a.xy, z - z2 * 1024.0)); ${glass || model ? '' : 'if (z2 > 0.5) t = mix(t, texture(tex, vec3(a.xy, z2)), c.a);'} ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * ${model ? 'l' : 'max(pow(texture(lm, l).rgb, vec3(lg)), vec3(flat_))'} * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
 		mats.push(m); return m;
 	};
 	const world = new THREE.Group(), far = new THREE.Group(), junk = [g], [nS, nG, sS, sG] = h.cn;
@@ -85,7 +86,7 @@ void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = textur
 		g.clearGroups(); g.addGroup(0, glassAt, 0); if (w > glassAt) g.addGroup(glassAt, w - glassAt, 1); idx.clearUpdateRanges(); idx.addUpdateRange(0, w); idx.needsUpdate = true; g.setDrawRange(0, w);
 		for (const f of sets) f(bits && ((i) => ok(M.k, M.o, i)));
 	};
-	return { mesh: world, far, skyo: h.so, scale: h.ss || 16, fog, sky: h.sky, cull, setVis(x) { vis = x; seen = ''; }, get seen() { return [seen, g.drawRange.count, h.cn]; }, bright(x) { k.value = 2 * x; }, free() { junk.forEach((x) => x.dispose()); mats.forEach((x) => x.dispose()); t.dispose(); tex.dispose(); bmp.close?.(); } };
+	return { mesh: world, far, skyo: h.so, scale: h.ss || 16, fog, sky: h.sky, cull, setVis(x) { vis = x; seen = ''; }, get seen() { return [seen, g.drawRange.count, h.cn]; }, bright(x) { k.value = flat.value ? 2 : 2 * x; }, free() { junk.forEach((x) => x.dispose()); mats.forEach((x) => x.dispose()); t.dispose(); tex.dispose(); bmp.close?.(); } };
 }
 
 // the map's own "what can be seen from where" table
@@ -156,7 +157,7 @@ export async function open(box, o) {
 	box.innerHTML = `<div class="rv" tabindex="0"><canvas aria-label="3D replay"></canvas><p class="rload" role="status">Loading map…</p>
 ${overlay}</div>
 <div class="rctl"><div class="rbar"><button type="button" class="rp ic" aria-label="Pause" title="Pause (Space)">${ICON.pause}</button><button type="button" class="rstep ic" data-step="-1" aria-label="One tick back" title="One tick back (Left arrow)">${ICON.back}</button><button type="button" class="rstep ic" data-step="1" aria-label="One tick forward" title="One tick forward (Right arrow)">${ICON.fwd}</button><span class="rclock"><b>0.000</b> / ${clock(o.time)}</span><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rcog ic" aria-expanded="false" aria-label="Settings" title="Settings">${ICON.cog}</button><button type="button" class="rf ic" aria-label="Full screen" title="Full screen">${ICON.full}</button></div>
-<div class="ropt"><span class="seg" role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span class="seg" role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><span class="rpaths"><button type="button" class="rtrail" aria-pressed="true"><i class="rdot" style="background:#fff"></i>Path</button><button type="button" class="rtrail2" aria-pressed="true" style="display:none"><i class="rdot" style="background:#ff4fd8"></i>Compared path</button></span></div>${hudHtml()}</div><p class="dim rhelp"></p>`;
+<div class="ropt"><span class="seg" role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span class="seg" role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><span class="rpaths"><button type="button" class="rtrail" aria-pressed="true"><i class="rdot" style="background:#fff"></i>Path</button><button type="button" class="rtrail2" aria-pressed="true" style="display:none"><i class="rdot" style="background:#ff4fd8"></i>Compared path</button></span></div>${hudHtml()}<div class="rsum" hidden></div></div><p class="dim rhelp"></p>`;
 	const $ = (s) => box.querySelector(s), view = $('.rv'), load = $('.rload');
 	let dead = false, map = null, renderer = null;
 	const off = [], on = (t, e, f, op) => { t.addEventListener(e, f, op); off.push(() => t.removeEventListener(e, f, op)); };
@@ -187,7 +188,7 @@ ${overlay}</div>
 		part(9, 24, 9, -5, 12, legs); part(9, 24, 9, 5, 12, legs); part(20, 24, 10, 0, 36, shirt); part(6, 22, 8, -13.500, 36, skin); part(6, 22, 8, 13.500, 36, skin); part(12, 12, 12, 0, 55, skin);
 		scene.add(fig, new THREE.HemisphereLight(0xffffff, 0x777788, 2.6));
 		const A_ = analyse(v, N, fps, o.style || 0), efx = makeFx(fxd, scene, map.fog), fogs = fxd.fog ? fogTrack(fxd, at, N) : null; off.push(() => efx.free());
-		const hud = makeHud(box, A_, fps, () => { efx.group.visible = !!hudSet.fx; });
+		const hud = makeHud(box, A_, fps, [pre * 2, (pre + o.time * fps) * 2], () => { efx.group.visible = !!hudSet.fx; });
 		// beside another run
 		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = o.splits, sel = $('.rvs'), trail = route(me, 0xffffff), pathB = $('.rtrail2'); let trail2 = null, on2 = true, at2 = 0;
 		const showSplits = () => {
@@ -328,6 +329,7 @@ function analyse(v, N, fps, style) {
 		if (d0 !== d1 || d1 !== d2) { const lift = 8.5 * fps, fall = 800 / fps; for (let p = 0; p <= +(d0 !== d1); p++) for (let q = 0; q <= +(d1 !== d2); q++) if (Math.abs(vo + q * (d2 ? -lift : lift) - (vi + p * (d1 ? -lift : lift) - fall)) < 40) return false; }
 		return true;
 	};
+	const offs = offsets(), both = (f) => (f & A && f & D) || (f & W && f & S);
 	const broken = (k) => k < 2 || k >= N || Math.abs(Y(k) - 2 * Y(k - 1) + Y(k - 2) - g) > 0.12;
 	const jumpTick = (i) => isJump(i) ? (broken(i + 1) ? 2 : 1) : isJump(i + 1) && !(FL(i) & G_) && broken(i) ? 2 : 0;
 	const wish = (yaw, f, s) => { const n = Math.hypot(f, s); if (!n) return null; const a = yaw * RAD, S_ = Math.sin(a), C = Math.cos(a); return [(-S_ * f + C * s) / n, (-C * f - S_ * s) / n]; };
@@ -348,18 +350,19 @@ function analyse(v, N, fps, style) {
 		const sx = (X(i) - X(i - 1)) * fps, sz = (Z(i) - Z(i - 1)) * fps, f1 = FL(i - 1), f = FL(i), wasG = !!(f1 & G_), nowG = !!(f & G_), a = i * 2 - 2, cut = tele(i) || (i > 1 && tele(i - 1));
 		let vy = (Y(i) - Y(i - 1)) * fps;
 		if (!wasG && !nowG && (f1 ^ f) & DUCKED) { const u = vy + (f & DUCKED ? -8.5 : 8.5) * fps, p = a ? zs[a - 1] : 0; if (Math.abs(u - p) < Math.abs(vy - p)) vy = u; } // (crouching in the air moves your feet)
-		if (cut || i < 2) { if (cut) { newJ(); newT(); jv = null; } xy[a] = xy[a + 1] = tele(i) ? 0 : Math.hypot(sx, sz); zs[a] = zs[a + 1] = tele(i) ? 0 : vy; gauge[a] = gauge[a + 1] = -1; continue; }
+		if (cut || i < 2) { if (cut) { newJ(); newT(); jv = null; offs.reset(); } xy[a] = xy[a + 1] = tele(i) ? 0 : Math.hypot(sx, sz); zs[a] = zs[a + 1] = tele(i) ? 0 : vy; gauge[a] = gauge[a + 1] = -1; continue; }
 		const k1 = keys(f1), k2 = keys(f), ya = YAW(i - 1), yb = YAW(i), dy = turn(ya, yb), w2 = wish(yb, ...k2), walk = wasG && nowG, same = k1[0] === k2[0] && k1[1] === k2[1];
-		let v0 = null, v1, ve, y1 = ya + dy / 2, kk = k2;
+		const da = turn(YAW(i - 2), ya), db = i + 1 < N ? turn(yb, YAW(i + 1)) : dy, ym = ya + dy / 2 + (Math.max(Math.abs(da), Math.abs(db), Math.abs(dy)) < 40 ? (da - db) / 16 : 0); // the aim in between, on a curve through the frames around it
+		let v0 = null, v1, ve, y1 = ym, kk = k2, err = 9;
 		if (jv && !walk) {
 			// the aim on the tick in between that ends exactly where the player really was
 			let best = 1e9, bq = 0, b = null;
-			const go = (q, k) => { two(jv[0], jv[1], wish(ya + dy / 2 + q, ...k), w2); const e = Math.hypot((m[0] + m[2]) / 2 - sx, (m[1] + m[3]) / 2 - sz) + Math.abs(q) * 0.01; if (e < best) { best = e; bq = q; b = [m[0], m[1], m[2], m[3], k]; } };
+			const go = (q, k) => { two(jv[0], jv[1], wish(ym + q, ...k), w2); const e = Math.hypot((m[0] + m[2]) / 2 - sx, (m[1] + m[3]) / 2 - sz) + Math.abs(q) * 0.01; if (e < best) { best = e; bq = q; b = [m[0], m[1], m[2], m[3], k]; } };
 			const RR = Math.max(3, Math.abs(dy)); let st = RR / 10;
 			for (const k of same ? [k2] : [k2, k1, [0, 0]]) for (let q = -10; q <= 10; q++) go(q / 10 * RR, k);
 			for (let r = 0; r < 5; r++) { const q0 = bq, k0 = b[4]; for (let q = -4; q <= 4; q++) go(q0 + q / 4 * st, k0); st /= 3; }
 			const ex = sx - (b[0] + b[2]) / 2, ez = sz - (b[1] + b[3]) / 2;
-			if (Math.hypot(ex, ez) <= 4) { v0 = jv; v1 = [b[0], b[1]]; ve = [b[2] + ex, b[3] + ez]; y1 += bq; kk = b[4]; }
+			if (Math.hypot(ex, ez) <= 4) { v0 = jv; v1 = [b[0], b[1]]; ve = [b[2] + ex, b[3] + ez]; y1 += bq; kk = b[4]; err = Math.hypot(ex, ez); }
 		}
 		if (!v0) {
 			let be = 1e9;
@@ -376,6 +379,7 @@ function analyse(v, N, fps, style) {
 		for (let h = 1; h < 3; h++) {
 			const q = a + h - 1, vv = h === 1 ? v0 : v1, jn = jt === h, gnd = jn || (wasG && (h === 1 || nowG)), yaw = h === 1 ? y1 : yb, w = h === 1 ? wish(y1, ...kk) : w2, sp = Math.hypot(vv[0], vv[1]);
 			xy[q] = walk ? avg : sp; zs[q] = walk ? vy : h === 1 && !jt && !wasG && Math.abs(vy - prevZ) < 60 ? (vy + prevZ) / 2 : vy;
+			offs.tick(q, h === 1 ? kk : k2, yaw, gnd && !jn, both(h === 1 && kk !== k2 ? f1 : f), err);
 			// JHUD
 			const all = Math.hypot(sp, jn ? 0 : vy), wa = all > 30 ? Math.asin(30 / all) / RAD : NaN, yd = Math.abs(J.ly == null ? 0 : turn(J.ly, yaw));
 			if (gnd) {
@@ -385,7 +389,7 @@ function analyse(v, N, fps, style) {
 			} else { J.tn += yd; if (wa === wa) J.tp += wa; gain(vv[0], vv[1], w); J.og = 0; }
 			J.ly = yaw;
 			if (jn && !(J.n > 0 && J.st <= 0)) {
-				J.n++; jumps.push({ q, n: J.n, v: sp, gain: J.raw / J.st * 100, sync: J.sy / J.st * 100, pct: J.tn / J.tp * 100, fast: J.diff });
+				J.n++; jumps.push({ q, n: J.n, spj: offs.count(), v: sp, gain: J.raw / J.st * 100, sync: J.sy / J.st * 100, pct: J.tn / J.tp * 100, fast: J.diff });
 				J.raw = J.st = J.sy = J.tn = J.tp = 0;
 			}
 			// strafe trainer: how fast the view turns, in % of the perfect turn
@@ -397,26 +401,58 @@ function analyse(v, N, fps, style) {
 		}
 	}
 	xy[T - 2] = xy[T - 1] = xy[T - 3] || 0;
-	return { xy, zs, gauge, jumps, trainer, mouse, rb };
+	return { xy, zs, gauge, jumps, trainer, mouse, rb, offs: offs.out };
+}
+// strafe offsets, by the game's own rules (bhop-get-stats): the tick your keys switched minus the tick your turn switched. -1 is perfect
+function offsets() {
+	const out = []; let cmd = 0, og = 0, kt = 0, tt = 0, dir = 0, ly = null, lf = 0, ls = 0, ov = false, np = false, st = false, sp = false, bad = [], prev = null, rep = 0, sc = 0;
+	const reset = () => { cmd = sc = 0; ov = np = st = sp = false; bad = []; };
+	return {
+		out, count() { const n = sc; sc = 0; return n; }, reset() { reset(); ly = null; og = 0; },
+		tick(q, k, yaw, ground, over, err) {
+			const d = ly == null ? 0 : -turn(ly, yaw), [f, s] = k; ly = yaw;
+			if (ground) { if (++og === 10) reset(); } else {
+				og = 0; if (err > 0.5) bad.push(cmd);
+				if (cmd >= 1 && (s * ls < 0 || f * lf < 0)) { kt = cmd; sp = true; sc++; }
+				if (Math.abs(d) > 0.015) { const n = d > 0 ? 1 : 2; if (dir && dir !== n && cmd > 1) { tt = cmd; st = true; } dir = n; }
+				if (over) ov = true; else if (!f && !s) np = true;
+				if (cmd - tt >= 20) st = false;
+				if (cmd - kt >= 20) sp = false;
+				if (st && sp) { const o = kt - tt, a = Math.min(kt, tt) - 1; rep = o === prev ? rep + 1 : 0; prev = o; out.push({ q, o, rep, ov, np, sure: !bad.some((c) => c >= a) }); ov = np = st = sp = false; bad = []; }
+				cmd++;
+			}
+			if (f || s) { lf = f; ls = s; }
+		},
+	};
 }
 const lastBefore = (l, q, get) => { let a = 0, b = l.length; while (a < b) { const c = (a + b) >> 1; if (get(l[c]) <= q) a = c + 1; else b = c; } return a ? l[a - 1] : null; };
 
-const HUD = [['time', 'Timer', 1], ['xy', 'XY speed', 1], ['z', 'Z speed', 0], ['duck', 'Crouched', 0], ['keys', 'Show keys', 1], ['mouse', 'Show mouse', 0], ['jhud', 'JHUD', 0], ['train', 'Strafe trainer', 0], ['diff', 'Time and speed difference', 1], ['pop', 'Stage popups', 1]], JOPT = [['jsync', 'Sync', 1], ['jss', 'Strafe speed', 0], ['jarr', 'Too fast / too slow', 0]], EFF = [['fx', 'Fire, motes, rain and snow', 1], ['fog', 'Fog', 1]];
-const hudSet = { gauge: 0 }; for (const [k, , d] of [...HUD, ...JOPT, ...EFF]) hudSet[k] = d;
+const HUD = [['time', 'Timer', 1], ['xy', 'XY speed', 1], ['z', 'Z speed', 0], ['duck', 'Crouched', 0], ['keys', 'Show keys', 1], ['mouse', 'Show mouse', 0], ['jhud', 'JHUD', 0], ['offs', 'Offsets', 0], ['spj', 'SPJ', 0], ['train', 'Strafe trainer', 0], ['diff', 'Time and speed difference', 1], ['pop', 'Stage popups', 1]], JOPT = [['jsync', 'Sync', 1], ['jss', 'Strafe speed', 0], ['jarr', 'Too fast / too slow', 0]], OOPT = [['offx', 'Overlap / No press', 1]], EFF = [['fx', 'Fire, motes, rain and snow', 1], ['fog', 'Fog', 1]];
+const hudSet = { gauge: 0 }; for (const [k, , d] of [...HUD, ...JOPT, ...OOPT, ...EFF]) hudSet[k] = d;
 try { const s = JSON.parse(localStorage.getItem('strafe-replay') || '{}'); for (const k in hudSet) if (k in s) hudSet[k] = +!!s[k]; } catch { /* no saved settings */ }
 const hudHtml = () => {
 	const b = (l) => l.map(([k, t]) => `<button type="button" data-set="${k}" aria-pressed="${!!hudSet[k]}">${t}</button>`).join('');
-	return `<div class="rset" hidden><div role="group" aria-label="HUD"><b>HUD</b>${b(HUD)}</div><div role="group" aria-label="JHUD options" data-for="jhud"><b>JHUD</b>${b(JOPT)}</div><div role="group" aria-label="Strafe trainer look" data-for="train"><b>Trainer</b><button type="button" data-look="0">Lines</button><button type="button" data-look="1">Gauge</button></div><div role="group" aria-label="Map effects"><b>Effects</b>${b(EFF)}</div><div class="rcmp" hidden><b>Compare</b><label>Compare with <select class="rvs"></select></label></div></div>`;
+	return `<div class="rset" hidden><div role="group" aria-label="HUD"><b>HUD</b>${b(HUD)}</div><div role="group" aria-label="JHUD options" data-for="jhud"><b>JHUD</b>${b(JOPT)}</div><div role="group" aria-label="Offset options" data-for="offs"><b>Offsets</b>${b(OOPT)}</div><div role="group" aria-label="Strafe trainer look" data-for="train"><b>Trainer</b><button type="button" data-look="0">Lines</button><button type="button" data-look="1">Gauge</button></div><div role="group" aria-label="Map effects"><b>Effects</b>${b(EFF)}</div><div class="rcmp" hidden><b>Compare</b><label>Compare with <select class="rvs"></select></label></div></div>`;
 };
 const lineSvg = `<svg class="rlines" viewBox="0 0 302 172" aria-hidden="true"><text x="151" y="32" text-anchor="middle"></text>${[64, 148].map((y) => [-1, 1].map((s) => [0, 1, 2, 3, 4, 5].map((i) => `<rect x="${140 + s * (22 + i * 23.4)}" y="${y - 1.5}" width="22" height="3"/>`).join('')).join('') + `<rect x="149.500" y="${y - 14}" width="3" height="24"/>`).join('')}<rect class="tk" x="149.500" y="96" width="3" height="24"/></svg>`;
 const gaugeSvg = `<svg class="rgauge" viewBox="0 0 200 100" aria-hidden="true"><defs><linearGradient id="rgg"><stop stop-color="#141eff"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#ff1919"/></linearGradient></defs><path d="M0 100a100 100 0 0 1 200 0z" fill="url(#rgg)"/><path d="M100 0v100" stroke="#00d23c" stroke-width="3"/><g class="nd"><path d="M93 100L99.500 5h1L107 100z"/><circle cx="100" cy="100" r="10"/></g></svg>`;
-const overlay = `<div class="rpop" role="status"></div>${lineSvg}${gaugeSvg}<div class="rjh"></div><div class="rhud"><span class="rdf"><span></span><span></span></span><b class="rt">0.000</b><span class="rsp"><span class="rs">0 u/s</span><span class="rz"></span></span><span class="rd"></span></div><div class="rin"><div class="rmouse" aria-hidden="true">${'<i></i>'.repeat(13)}<u></u></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>`;
+const overlay = `<div class="rpop" role="status"></div>${lineSvg}${gaugeSvg}<div class="roff"><span class="ro"></span><span class="rj"></span></div><div class="rjh"></div><div class="rhud"><span class="rdf"><span></span><span></span></span><b class="rt">0.000</b><span class="rsp"><span class="rs">0 u/s</span><span class="rz"></span></span><span class="rd"></span></div><div class="rin"><div class="rmouse" aria-hidden="true">${'<i></i>'.repeat(13)}<u></u></div><div class="rkeys" aria-hidden="true"><i data-k="1">W</i><i data-k="2">A</i><i data-k="4">S</i><i data-k="8">D</i><i data-k="16">Jump</i><i data-k="32">Duck</i></div></div>`;
 
-function makeHud(box, A_, fps, onChange) {
-	const $ = (s) => box.querySelector(s), el = { time: $('.rt'), xy: $('.rs'), z: $('.rz'), duck: $('.rd'), keys: $('.rkeys'), mouse: $('.rmouse'), jhud: $('.rjh'), diff: $('.rdf'), pop: $('.rpop') }, lines = $('.rlines'), num = lines.querySelector('text'), tk = $('.tk'), gau = $('.rgauge'), nd = $('.nd'), dots = [...el.mouse.children].reverse();
+const OCOL = (o) => o === -1 ? '#fff' : o === -2 ? '#0ff' : o === 0 ? '#0f0' : o === -3 ? '#ffa500' : '#ff3b3b', osg = (o) => o < 0 ? '−' + -o : o > 0 ? '+' + o : '0';
+// the whole run's offsets and strafes per jump, for the strip under the controls
+function runSum(A_, [q0, q1]) {
+	const l = A_.offs.filter((x) => x.sure && x.q >= q0 && x.q <= q1), js = A_.jumps.filter((x) => x.n > 1 && x.q >= q0 && x.q <= q1), B = [['−4 or less', -9, -4, '#ff3b3b'], ['−3', -3, -3, OCOL(-3)], ['−2', -2, -2, OCOL(-2)], ['−1', -1, -1, OCOL(-1)], ['0', 0, 0, OCOL(0)], ['+1 or more', 1, 99, '#ff3b3b']].map(([t, a, b, c], i) => [t, l.filter((x) => (i ? x.o >= a : true) && x.o <= b).length, c]);
+	const mean = (a, f) => a.length ? a.reduce((s, x) => s + f(x), 0) / a.length : null, av = mean(l, (x) => x.o), sp = mean(js, (x) => x.spj);
+	return { offs: l.length ? `<b>Offsets</b><span class="obar">${B.map(([t, n, c]) => n ? `<i style="flex:${n};--c:${c}" title="${t}: ${n} strafes"></i>` : '').join('')}</span><span class="okey">${B.map(([t, n, c]) => `<span><i style="--c:${c}"></i>${t} <b>${Math.round(n / l.length * 100)}%</b></span>`).join('')}<span>average <b>${av < 0 ? '−' : av > 0 ? '+' : ''}${Math.abs(av).toFixed(1)}</b></span></span><small>−1 is perfect. Worked out from the recording, so a single offset can be 1 off.</small>` : '<b>Offsets</b><span>No clear strafes in this run.</span>', spj: sp == null ? '<b>SPJ</b><span>No bhops in this run.</span>' : `<b>SPJ</b><span>average <b>${sp.toFixed(1)}</b> over ${js.length} jumps</span>` };
+}
+
+function makeHud(box, A_, fps, span, onChange) {
+	const $ = (s) => box.querySelector(s), el = { time: $('.rt'), xy: $('.rs'), z: $('.rz'), duck: $('.rd'), keys: $('.rkeys'), mouse: $('.rmouse'), jhud: $('.rjh'), offs: $('.ro'), spj: $('.rj'), diff: $('.rdf'), pop: $('.rpop') }, lines = $('.rlines'), num = lines.querySelector('text'), tk = $('.tk'), gau = $('.rgauge'), nd = $('.nd'), dots = [...el.mouse.children].reverse();
+	let sum = null; const bh = A_.jumps.filter((x) => x.n > 1 && x.q >= span[0] && x.q <= span[1]); { let t = 0; bh.forEach((x, i) => { t += x.spj; x.avg = t / (i + 1); }); }
 	const apply = () => {
 		for (const k in el) el[k].hidden = !hudSet[k];
 		lines.style.display = hudSet.train && !hudSet.gauge ? '' : 'none'; gau.style.display = hudSet.train && hudSet.gauge ? '' : 'none';
+		{ const S = $('.rsum'), on = ['offs', 'spj'].filter((k) => hudSet[k]); S.hidden = !on.length; if (on.length) { sum = sum || runSum(A_, span); S.innerHTML = on.map((k) => `<div>${sum[k]}</div>`).join(''); } }
 		box.querySelectorAll('[data-set]').forEach((b) => b.setAttribute('aria-pressed', !!hudSet[b.dataset.set]));
 		box.querySelectorAll('[data-look]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.look === hudSet.gauge));
 		box.querySelectorAll('[data-for]').forEach((b) => { b.hidden = !hudSet[b.dataset.for]; });
@@ -445,6 +481,12 @@ function makeHud(box, A_, fps, onChange) {
 			}
 			el.jhud.style.opacity = Math.max(0, Math.min(1, (1.2 - age) / 0.2));
 		}
+		if (hudSet.offs) {
+			const x = lastBefore(A_.offs, q, (x) => x.q), age = x ? (q - x.q) / (fps * 2) : 9;
+			if (age < 0.7) { const ex = hudSet.offx ? (x.ov ? ' Overlap' : '') + (x.np ? ' No press' : '') : ''; el.offs.textContent = `${x.sure ? '' : '~'}${osg(x.o)} (${x.rep})${ex}`; el.offs.style.color = ex ? '#ff3b3b' : OCOL(x.o); }
+			el.offs.style.opacity = Math.max(0, Math.min(1, (0.7 - age) / 0.2));
+		}
+		if (hudSet.spj) { const x = lastBefore(bh, q, (x) => x.q); el.spj.textContent = x ? `SPJ ${x.spj}  avg ${x.avg.toFixed(1)}` : 'SPJ –'; }
 		if (hudSet.train && !hudSet.gauge) {
 			let s = 0, c = 0; for (let i = 0; i < 4 && q - i >= 0 && A_.gauge[q - i] >= 0; i++) { s += A_.gauge[q - i]; c++; }
 			const a = c ? [q, Math.round(s / c)] : null, age = a ? 0 : 9;
