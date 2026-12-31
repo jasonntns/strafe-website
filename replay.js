@@ -34,9 +34,9 @@ async function loadMap(url, onPart) {
 	const t = new THREE.Texture(bmp);
 	t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
 	// the map's textures: one square layer each, cut from the sheet
-	const S = h.px, cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), all = new Uint8Array(h.n * S * S * 4), cols = Math.floor(sheet.width / S);
+	const S = h.px, cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), all = new Uint8Array(h.n * S * S * 4), G = h.pg || 0, Z = S + 2 * G, cols = Math.floor(sheet.width / Z);
 	cv.width = cv.height = S;
-	for (let i = 0; i < h.n; i++) { cx.clearRect(0, 0, S, S); cx.drawImage(sheet, i % cols * S, Math.floor(i / cols) * S, S, S, 0, 0, S, S); all.set(cx.getImageData(0, 0, S, S).data, i * S * S * 4); }
+	for (let i = 0; i < h.n; i++) { cx.clearRect(0, 0, S, S); cx.drawImage(sheet, i % cols * Z + G, Math.floor(i / cols) * Z + G, S, S, 0, 0, S, S); all.set(cx.getImageData(0, 0, S, S).data, i * S * S * 4); }
 	sheet.close?.();
 	const tex = new THREE.DataArrayTexture(all, S, S, h.n);
 	tex.format = THREE.RGBAFormat; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true; tex.anisotropy = 8; tex.needsUpdate = true;
@@ -47,13 +47,13 @@ async function loadMap(url, onPart) {
 	const mats = [];
 	// what: the map itself, or a model and its copies (light from six sides for each copy)
 	const mat = (glass, model, f) => {
-		const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, k, ...f }, transparent: glass, depthWrite: !glass, side: glass || model ? THREE.DoubleSide : THREE.FrontSide,
+		const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { tex: { value: tex }, lm: { value: t }, lg: { value: h.lg || 2.2 }, k, ...f }, transparent: glass, depthWrite: !glass, side: glass || model ? THREE.DoubleSide : THREE.FrontSide,
 			vertexShader: model ? `in vec4 iP; in vec4 iQ; in vec4 l0; in vec4 l1; in vec4 l2; in vec4 l3; in vec4 l4; in vec4 l5; in vec2 tuv; in vec4 color; in vec4 pos; uniform float unit; out vec3 a; out vec3 l; out vec4 c; out float dd;
 vec3 rot(vec3 v){ return v + 2.0 * cross(iQ.xyz, cross(iQ.xyz, v) + iQ.w * v); }
-void main(){ vec3 n = normalize(rot(normal)), w = n * n; a = vec3(tuv, pos.w); c = color; l = w.x * pow(n.x > 0.0 ? l0.rgb : l1.rgb, vec3(2.2)) + w.y * pow(n.y > 0.0 ? l2.rgb : l3.rgb, vec3(2.2)) + w.z * pow(n.z > 0.0 ? l4.rgb : l5.rgb, vec3(2.2)); vec4 m = modelViewMatrix * vec4(rot(pos.xyz * unit) * iP.w + iP.xyz, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }`
+void main(){ vec3 n = normalize(rot(normal)), w = n * n; float ul = step(4096.0, pos.w); a = vec3(tuv, pos.w - 4096.0 * ul); c = color; l = w.x * pow(n.x > 0.0 ? l0.rgb : l1.rgb, vec3(2.2)) + w.y * pow(n.y > 0.0 ? l2.rgb : l3.rgb, vec3(2.2)) + w.z * pow(n.z > 0.0 ? l4.rgb : l5.rgb, vec3(2.2)); l = mix(l, vec3(0.5), ul); vec4 m = modelViewMatrix * vec4(rot(pos.xyz * unit) * iP.w + iP.xyz, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }`
 				: 'in vec2 tuv; in float layer; in vec4 color; out vec3 a; out vec2 l; out vec4 c; out float dd; void main(){ a = vec3(tuv, layer); l = uv; c = color; vec4 m = modelViewMatrix * vec4(position, 1.0); dd = length(m.xyz); gl_Position = projectionMatrix * m; }',
-			fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec${model ? 3 : 2} l; in vec4 c; in float dd; out vec4 o;
-void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = texture(tex, vec3(a.xy, z - z2 * 1024.0)); ${glass || model ? '' : 'if (z2 > 0.5) t = mix(t, texture(tex, vec3(a.xy, z2)), c.a);'} ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * ${model ? 'l' : 'pow(texture(lm, l).rgb, vec3(2.2))'} * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
+			fragmentShader: `precision highp sampler2DArray; uniform sampler2DArray tex; uniform sampler2D lm; uniform float k, lg; uniform vec3 fogC; uniform vec4 fogP; in vec3 a; in vec${model ? 3 : 2} l; in vec4 c; in float dd; out vec4 o;
+void main(){ float z = floor(a.z + 0.5), z2 = floor(z / 1024.0); vec4 t = texture(tex, vec3(a.xy, z - z2 * 1024.0)); ${glass || model ? '' : 'if (z2 > 0.5) t = mix(t, texture(tex, vec3(a.xy, z2)), c.a);'} ${glass ? '' : 'if (t.a < 0.5) discard;'} vec3 q = pow(t.rgb * c.rgb, vec3(2.2)) * ${model ? 'l' : 'pow(texture(lm, l).rgb, vec3(lg))'} * k; q /= max(1.0, max(q.r, max(q.g, q.b))); q = mix(q, fogC, fogP.z * clamp((dd - fogP.x) / max(1.0, fogP.y - fogP.x), 0.0, 1.0)); vec4 gl = vec4(q, ${glass ? 't.a * c.a' : '1.0'}); o = linearToOutputTexel(gl); }` });
 		mats.push(m); return m;
 	};
 	const world = new THREE.Group(), far = new THREE.Group(), junk = [g], [nS, nG, sS, sG] = h.cn;
