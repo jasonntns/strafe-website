@@ -197,7 +197,7 @@ ${overlay}</div>
 			try {
 				const b = await bytes(r.bin), f = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); if (dead || sel.value !== String(rivals.indexOf(r))) return;
 				const run = new Run(f, r), bs = run.splits(o.zones); run.label = document.createElement('i'); run.label.textContent = `#${r.pos} ${r.name}`; run.label = run.label.innerHTML;
-				cmp.sp = cmp.mine.map((s) => bs.find((x) => x.n === s.n && !x.end === !s.end)); cmp.at = me.against(run, o.zones); cmp.run = run; cmp.pos = r.pos; at2 = 0; trail2 = route(run, 0xff4fd8); pathB.style.display = ''; showSplits();
+				cmp.sp = cmp.mine.map((s) => bs.find((x) => x.n === s.n && !x.end === !s.end)); cmp.at = me.against(run); cmp.run = run; cmp.pos = r.pos; at2 = 0; trail2 = route(run, 0xff4fd8); pathB.style.display = ''; showSplits();
 			} catch (e) { console.error(e); }
 		};
 		if (rivals.length) { $('.rcmp').hidden = false; for (const [i, r] of rivals.entries()) sel.add(new Option(`#${r.pos} ${r.name} (${clock(r.time)})`, i)); sel.add(new Option('Nobody', -1)); sel.onchange = () => compare(rivals[+sel.value]); }
@@ -289,8 +289,8 @@ ${overlay}</div>
 			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); hud(t); beside(t - pre / fps, i);
 			trail.material.uniforms.now.value = t - pre / fps;
 			if (trail2) { // their next 2 seconds from the place on the map this run is at now
-				const T = cmp.at.T, A = T[i], B = T[Math.min(i + 1, N - 1)], now2 = t - pre / fps; if (now2 <= 0) at2 = 0; else if (A === A) at2 = A + (B === B && Math.abs(B - A) < 0.1 ? (B - A) * k : 0);
-				trail2.visible = on2 && (now2 <= 0 || A === A); trail2.material.uniforms.now.value = now2 - at2;
+				const T = cmp.at.G, A = T[i], B = T[Math.min(i + 1, N - 1)], now2 = t - pre / fps; if (now2 <= 0) at2 = 0; else if (A === A) at2 = A + (B === B && Math.abs(B - A) < 0.1 ? (B - A) * k : 0);
+				trail2.visible = on2; trail2.material.uniforms.now.value = now2 - at2;
 			}
 			if (hudSet.duck) { dEl.textContent = fl & DUCKED ? 'Crouched' : 'Standing'; dEl.classList.toggle('on', !!(fl & DUCKED)); }
 			const g = fogs && hudSet.fog ? fxd.fog[fogs[i]] : 0; if (g) { map.fog.fogC.value.setRGB(g[0] / 255, g[1] / 255, g[2] / 255, THREE.SRGBColorSpace); map.fog.fogP.value.set(g[3], g[4], Math.min(1, g[5]), 0); } else map.fog.fogP.value.set(0, 1, 0, 0);
@@ -475,20 +475,37 @@ class Run {
 		out.push({ n: st.length ? n : 0, t: this.time, f: last, sp: this.sp(last - 1), end: true });
 		return this._s = out;
 	}
-	// at every frame: how far behind b (seconds) and how much faster (u/s) at the same place on the map
-	against(b, zones) {
-		const T = new Float32Array(this.N).fill(NaN), V = new Float32Array(this.N).fill(NaN), end = Math.min(this.N, Math.round(this.pre + this.time * this.fps) + 1), bs = b.splits(zones), as = this.splits(zones); let j = b.pre, k = 0;
+	// where b was when it was at this run's place, for the whole run at once: b's frame for every frame of this one, never going
+	// back. (Following b step by step lost it for good after one fall or another route: 38% of all frames had no comparison)
+	align(b) {
+		const a0 = this.pre, a1 = Math.min(this.N - 1, Math.round(a0 + this.time * this.fps)), b0 = b.pre, b1 = Math.min(b.N - 1, Math.round(b0 + b.time * b.fps)), ta = (a1 - a0) / this.fps, tb = (b1 - b0) / b.fps;
+		const hz = Math.min(12, Math.sqrt(6e6 / Math.max(1, ta * tb))), n = Math.max(2, Math.ceil(ta * hz)), m = Math.max(2, Math.ceil(tb * hz)), P = new Float32Array(m * 3), C = new Float32Array(m), hit = new Uint8Array(n * m), FAR = 1500, SKIP = 4;
+		for (let k = 0; k < m; k++) { const f = Math.round(b0 + (b1 - b0) * k / (m - 1)); P[k * 3] = b.x(f); P[k * 3 + 1] = b.y(f); P[k * 3 + 2] = b.z(f); }
+		for (let g = 0; g < n; g++) { // cheapest so far to be at b's sample k: how far apart they are, plus a little for every sample left out
+			const f = Math.round(a0 + (a1 - a0) * g / (n - 1)), x = this.x(f), y = this.y(f), z = this.z(f); let best = g ? Infinity : 0;
+			for (let k = 0; k < m; k++) {
+				best += SKIP; if (g && C[k] <= best) { best = C[k]; hit[g * m + k] = 1; }
+				const u = x - P[k * 3], v = y - P[k * 3 + 1], w = z - P[k * 3 + 2]; C[k] = best + Math.min(FAR, Math.sqrt(u * u + v * v + w * w));
+			}
+		}
+		const at = new Float32Array(n); let k = m - 1; // (both end at the finish)
+		for (let g = n - 1; g >= 0; g--) { at[g] = b0 + (b1 - b0) * k / (m - 1); if (g) while (k > 0 && !hit[g * m + k]) k--; }
+		const J = new Float32Array(this.N); for (let i = a0; i <= a1; i++) { const q = (i - a0) / Math.max(1, a1 - a0) * (n - 1), e = Math.floor(q); J[i] = at[e] + (at[Math.min(n - 1, e + 1)] - at[e]) * (q - e); }
+		return { J, win: Math.ceil((b1 - b0) / (m - 1) * 1.5) + 1, b1 };
+	}
+	// at every frame: how far behind b (seconds) and how much faster (u/s) at the same place on the map; G: the same time, also while
+	// they are too far apart to call it the same place (for b's path)
+	against(b) {
+		const T = new Float32Array(this.N).fill(NaN), V = new Float32Array(this.N).fill(NaN), G = new Float32Array(this.N), end = Math.min(this.N, Math.round(this.pre + this.time * this.fps) + 1), { J, win, b1 } = this.align(b); let j = b.pre;
 		const d2 = (i, m) => (this.x(i) - b.x(m)) ** 2 + (this.y(i) - b.y(m)) ** 2 + (this.z(i) - b.z(m)) ** 2;
 		for (let i = this.pre; i < end; i++) {
-			while (k < as.length && as[k].f <= i) { const m = bs.find((s) => s.n === as[k].n && !s.end === !as[k].end); if (m) j = Math.max(b.pre, m.f); k++; } // (a stage's start: both are at the same place)
-			const find = (lo, hi) => { let best = 1e18, at = j; for (let m = Math.max(b.pre, lo); m <= Math.min(b.N - 1, hi); m++) { const d = d2(i, m); if (d < best) { best = d; at = m; } } return [best, at]; };
-			let [d, m] = find(j - Math.round(b.fps * 0.2), j + Math.round(b.fps * 0.8)); if (d > 250000) { const w = find(j - b.fps, j + Math.round(b.fps * 6)); if (w[0] < d * 0.5) [d, m] = w; }
-			if (d > 1440000) continue;
+			const c = Math.round(J[i]); let d = 1e18, m = c; for (let q = Math.max(b.pre, j - 2, c - win); q <= Math.min(b1, Math.max(c + win, j)); q++) { const e = d2(i, q); if (e < d) { d = e; m = q; } }
+			if (d > 1440000) { G[i] = this.at(i) - b.at(Math.max(j, c)); continue; }
 			j = m; let f = m;
 			for (const s of [-1, 1]) { const n = m + s; if (n < b.pre || n >= b.N) continue; const ax = b.x(n) - b.x(m), ay = b.y(n) - b.y(m), az = b.z(n) - b.z(m), L = ax * ax + ay * ay + az * az; if (L < 1 || L > 16384) continue; const u = ((this.x(i) - b.x(m)) * ax + (this.y(i) - b.y(m)) * ay + (this.z(i) - b.z(m)) * az) / L; if (u > 0) { f = m + s * Math.min(u, 0.5); break; } }
-			T[i] = this.at(i) - b.at(f); const s1 = i > 0 ? Math.hypot(this.x(i) - this.x(i - 1), this.z(i) - this.z(i - 1)) * this.fps : 0, s2 = m > 0 ? Math.hypot(b.x(m) - b.x(m - 1), b.z(m) - b.z(m - 1)) * b.fps : 0; if (s1 < 6000 && s2 < 6000) V[i] = s1 - s2;
+			G[i] = T[i] = this.at(i) - b.at(f); const s1 = i > 0 ? Math.hypot(this.x(i) - this.x(i - 1), this.z(i) - this.z(i - 1)) * this.fps : 0, s2 = m > 0 ? Math.hypot(b.x(m) - b.x(m - 1), b.z(m) - b.z(m - 1)) * b.fps : 0; if (s1 < 6000 && s2 < 6000) V[i] = s1 - s2;
 		}
-		return { T, V };
+		return { T, V, G };
 	}
 }
 const sgn = (x, d) => { const r = Math.abs(x).toFixed(d); return (+r === 0 ? '±' : x < 0 ? '−' : '+') + r; }, good = (x) => x < 0 ? 'gd' : x > 0 ? 'bd' : '';
