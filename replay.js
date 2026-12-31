@@ -125,11 +125,35 @@ function skyDome(c) {
 	return s;
 }
 
+// a ribbon along a run; its shader shows only what lies between now and now + 2 seconds (run time)
+const AHEAD = 2;
+function makeRoute(run, color) {
+	const end = Math.min(run.N - 1, Math.round(run.pre + run.time * run.fps)), a = [];
+	for (let i = 1; i <= end; i++) {
+		const p = [run.x(i - 1), run.y(i - 1) + 2.5, run.z(i - 1), run.at(i - 1), run.x(i), run.y(i) + 2.5, run.z(i), run.at(i)], d = Math.hypot(p[4] - p[0], p[5] - p[1], p[6] - p[2]);
+		if (d > 0.02 && d < 5500 / run.fps) a.push(...p);
+	}
+	const g = new THREE.InstancedBufferGeometry(), b = new THREE.InstancedInterleavedBuffer(new Float32Array(a), 8, 1);
+	g.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0], 3)); g.setIndex([0, 1, 2, 2, 1, 3]);
+	g.setAttribute('p0', new THREE.InterleavedBufferAttribute(b, 4, 0)); g.setAttribute('p1', new THREE.InterleavedBufferAttribute(b, 4, 4)); g.instanceCount = a.length / 8;
+	const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { now: { value: 0 }, col: { value: new THREE.Color(color) } },
+		vertexShader: `attribute vec4 p0, p1; uniform float now; varying float fade, across;
+void main() {
+	if (p1.w < now || p0.w > now + ${AHEAD}.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+	float t = clamp(mix(p0.w, p1.w, position.x), now, now + ${AHEAD}.0);
+	vec3 p = mix(p0.xyz, p1.xyz, (t - p0.w) / (p1.w - p0.w)), v = p - cameraPosition, s = cross(p1.xyz - p0.xyz, v);
+	p += normalize(s + vec3(1e-6)) * position.y * max(1.1, length(v) * 0.0022);
+	fade = 1.0 - (t - now) / ${AHEAD}.0; across = position.y; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`,
+		fragmentShader: `uniform vec3 col; varying float fade, across; void main() { gl_FragColor = vec4(col * (abs(across) > 0.62 ? 0.25 : 1.0), 0.9 * fade); \n#include <colorspace_fragment>\n }` });
+	const l = new THREE.Mesh(g, m); l.frustumCulled = false; l.renderOrder = 5; return l;
+}
+
 export async function open(box, o) {
 	box.innerHTML = `<div class="rv" tabindex="0"><canvas aria-label="3D replay"></canvas><p class="rload" role="status">Loading map…</p>
 ${overlay}</div>
 <div class="rbar"><button type="button" class="rp" aria-label="Play or pause">Pause</button><button type="button" class="rstep" data-step="-1" aria-label="One tick back">−1 tick</button><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rstep" data-step="1" aria-label="One tick forward">+1 tick</button><button type="button" class="rf" aria-label="Full screen">Full screen</button></div>
-<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true">Path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p><div class="rsplits"></div>`;
+<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true"><i style="display:inline-block;width:10px;height:10px;margin-right:7px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #0008"></i>Path</button><button type="button" class="rtrail2" aria-pressed="true" hidden><i style="display:inline-block;width:10px;height:10px;margin-right:7px;border-radius:50%;background:#ff4fd8;box-shadow:0 0 0 1px #0008"></i>Compared path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p><div class="rsplits"></div>`;
 	const $ = (s) => box.querySelector(s), view = $('.rv'), load = $('.rload');
 	let dead = false, map = null, renderer = null;
 	const off = [], on = (t, e, f, op) => { t.addEventListener(e, f, op); off.push(() => t.removeEventListener(e, f, op)); };
@@ -152,11 +176,8 @@ ${overlay}</div>
 		const draw = () => { const s = map.scale, a = map.skyo || [0, 0, 0]; skyCam.quaternion.copy(cam.quaternion); skyCam.fov = cam.fov; skyCam.aspect = cam.aspect; skyCam.updateProjectionMatrix(); skyCam.position.set(a[0] + cam.position.x / s, a[1] + cam.position.y / s, a[2] + cam.position.z / s); dome.position.copy(skyCam.position); renderer.clear(); renderer.render(back, skyCam); renderer.clearDepth(); renderer.render(scene, cam); };
 		cam.rotation.order = 'YXZ';
 		back.add(dome, map.far); scene.add(map.mesh);
-		// the run's path, broken where a teleport happens
-		const pts = []; let q = at(0);
-		for (let i = 2; i < N; i += 2) { const p = at(i); if (Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 11000 / fps) pts.push(q[0], q[1] + 3, q[2], p[0], p[1] + 3, p[2]); q = p; }
-		const pg = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-		const trail = new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ color: 0xff5a68 })); trail.frustumCulled = false; scene.add(trail);
+		// the path: only the next 2 seconds of it, fading out ahead, like !line's trail in the game (broken where a teleport happens)
+		const route = (run, color) => { const l = makeRoute(run, color); scene.add(l); off.push(() => { l.geometry.dispose(); l.material.dispose(); }); return l; };
 		// the player: a simple figure
 		const fig = new THREE.Group(), skin = new THREE.MeshLambertMaterial({ color: 0xffd9c2 }), shirt = new THREE.MeshLambertMaterial({ color: 0xff5a68 }), legs = new THREE.MeshLambertMaterial({ color: 0x23232b });
 		const part = (w, h, d, x, y, mat) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y, 0); fig.add(b); };
@@ -165,18 +186,18 @@ ${overlay}</div>
 		const A_ = analyse(v, N, fps, o.style || 0), efx = makeFx(fxd, scene, map.fog), fogs = fxd.fog ? fogTrack(fxd, at, N) : null; off.push(() => efx.free());
 		const hud = makeHud(box, A_, fps, () => { efx.group.visible = !!hudSet.fx; });
 		// beside another run
-		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = $('.rsplits'), sel = $('.rvs');
+		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = $('.rsplits'), sel = $('.rvs'), trail = route(me, 0xffffff), pathB = $('.rtrail2'); let trail2 = null, on2 = true, at2 = 0;
 		const showSplits = () => {
 			const st = cmp.mine.length > 1, r = cmp.run; if (!st) { spE.innerHTML = ''; return; }
 			let last = 0, lastB = 0; spE.innerHTML = `<h2>Stages</h2><table><thead><tr><th>Stage<th class="n">Stage time<th class="n">Run time${r ? '<th class="n x">Stage diff<th class="n">Time diff<th class="n x">Speed diff' : ''}</tr></thead><tbody>${cmp.mine.map((s, i) => { const b = cmp.sp[i], own = s.t - last, bo = b ? b.t - lastB : 0; last = s.t; if (b) lastB = b.t; return `<tr><td><button type="button" class="lk" data-t="${s.t - own}">${s.end ? 'Last stage' : 'Stage ' + s.n}</button><td class="n">${clock(own)}<td class="n">${clock(s.t)}${r ? b ? `<td class="n x ${good(own - bo)}">${sgn(own - bo, 3)}<td class="n ${good(s.t - b.t)}">${sgn(s.t - b.t, 3)}<td class="n x ${good(b.sp - s.sp)}">${sgn(s.sp - b.sp, 0)} u/s` : '<td class="n x">–<td class="n">–<td class="n x">–' : ''}</tr>`; }).join('')}</tbody></table>${r ? `<p class="dim">Compared with ${r.label}. Press a stage to jump to its start.</p>` : ''}`;
 			spE.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { t = +b.dataset.t + pre / fps; snap = true; shots = 0; view.scrollIntoView({ block: 'nearest' }); }; });
 		};
 		const compare = async (r) => {
-			cmp.run = cmp.at = null; cmp.sp = []; showSplits(); if (!r) return;
+			cmp.run = cmp.at = null; cmp.sp = []; if (trail2) { scene.remove(trail2); trail2 = null; } pathB.hidden = true; showSplits(); if (!r) return;
 			try {
 				const b = await bytes(r.bin), f = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); if (dead || sel.value !== String(rivals.indexOf(r))) return;
 				const run = new Run(f, r), bs = run.splits(o.zones); run.label = document.createElement('i'); run.label.textContent = `#${r.pos} ${r.name}`; run.label = run.label.innerHTML;
-				cmp.sp = cmp.mine.map((s) => bs.find((x) => x.n === s.n && !x.end === !s.end)); cmp.at = me.against(run, o.zones); cmp.run = run; cmp.pos = r.pos; showSplits();
+				cmp.sp = cmp.mine.map((s) => bs.find((x) => x.n === s.n && !x.end === !s.end)); cmp.at = me.against(run, o.zones); cmp.run = run; cmp.pos = r.pos; at2 = 0; trail2 = route(run, 0xff4fd8); pathB.hidden = false; showSplits();
 			} catch (e) { console.error(e); }
 		};
 		if (rivals.length) { $('.rcmp').hidden = false; for (const [i, r] of rivals.entries()) sel.add(new Option(`#${r.pos} ${r.name} (${clock(r.time)})`, i)); sel.add(new Option('Nobody', -1)); sel.onchange = () => compare(rivals[+sel.value]); }
@@ -208,6 +229,7 @@ ${overlay}</div>
 		box.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setMode(b.dataset.view); });
 		box.querySelectorAll('[data-rate]').forEach((b) => { b.onclick = () => { rate = +b.dataset.rate; box.querySelectorAll('[data-rate]').forEach((c) => c.setAttribute('aria-pressed', c === b)); }; });
 		$('.rtrail').onclick = (e) => { trail.visible = !trail.visible; e.currentTarget.setAttribute('aria-pressed', trail.visible); };
+		pathB.onclick = () => { on2 = !on2; pathB.setAttribute('aria-pressed', on2); };
 		const fs = $('.rf'), full = () => document.fullscreenElement === box;
 		if (!box.requestFullscreen) fs.hidden = true;
 		fs.onclick = () => (full() ? document.exitFullscreen() : box.requestFullscreen()).catch(() => {});
@@ -238,9 +260,9 @@ ${overlay}</div>
 		let expo = 1, wantE = 1, shots = 0, snap = true;
 		off.push(() => eye.dispose());
 		const look = () => {
-			const show = [trail.visible, fig.visible, efx.group.visible]; trail.visible = fig.visible = efx.group.visible = false;
+			const show = [trail.visible, fig.visible, efx.group.visible], s2 = trail2?.visible; trail.visible = fig.visible = efx.group.visible = false; if (trail2) trail2.visible = false;
 			renderer.setRenderTarget(eye); draw(); renderer.readRenderTargetPixels(eye, 0, 0, 48, 27, px); renderer.setRenderTarget(null);
-			[trail.visible, fig.visible, efx.group.visible] = show;
+			[trail.visible, fig.visible, efx.group.visible] = show; if (trail2) trail2.visible = s2;
 			for (let i = 0; i < lum.length; i++) lum[i] = Math.max(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) / 255; // (the strongest colour: neon stays its own colour)
 			lum.sort();
 			const p = lum[Math.floor(lum.length * 0.8)];
@@ -265,6 +287,11 @@ ${overlay}</div>
 				cam.position.set(x + Math.sin(yy) * Math.cos(el) * r, y + 50 + Math.sin(el) * r, z + Math.cos(yy) * Math.cos(el) * r); cam.lookAt(x, y + 45, z);
 			}
 			tEl.textContent = clock(Math.max(0, Math.min(o.time, t - pre / fps))); hud(t); beside(t - pre / fps, i);
+			trail.material.uniforms.now.value = t - pre / fps;
+			if (trail2) { // their next 2 seconds from the place on the map this run is at now
+				const T = cmp.at.T, A = T[i], B = T[Math.min(i + 1, N - 1)], now2 = t - pre / fps; if (now2 <= 0) at2 = 0; else if (A === A) at2 = A + (B === B && Math.abs(B - A) < 0.1 ? (B - A) * k : 0);
+				trail2.visible = on2 && (now2 <= 0 || A === A); trail2.material.uniforms.now.value = now2 - at2;
+			}
 			if (hudSet.duck) { dEl.textContent = fl & DUCKED ? 'Crouched' : 'Standing'; dEl.classList.toggle('on', !!(fl & DUCKED)); }
 			const g = fogs && hudSet.fog ? fxd.fog[fogs[i]] : 0; if (g) { map.fog.fogC.value.setRGB(g[0] / 255, g[1] / 255, g[2] / 255, THREE.SRGBColorSpace); map.fog.fogP.value.set(g[3], g[4], Math.min(1, g[5]), 0); } else map.fog.fogP.value.set(0, 1, 0, 0);
 			for (const e of keys) e.classList.toggle('on', !!(fl & +e.dataset.k));
@@ -275,7 +302,7 @@ ${overlay}</div>
 			efx.step(t, cam, renderer.domElement.height); map.cull([x, y + eyeH, z], cam.position.toArray()); draw();
 		};
 		requestAnimationFrame(frame); showSplits(); if (rivals.length) compare(rivals[0]);
-		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len, A_, t: () => t, cam, efx, fxd, map, cmp };
+		if (o.debug) window.rdbg = { seek: (x) => { t = x; }, setMode, setPlay, len, A_, t: () => t, cam, efx, fxd, map, cmp, trail, get trail2() { return trail2; } };
 	})().catch((e) => { console.error(e); if (!dead) load.textContent = 'This replay could not load. Refresh the page to try again.'; });
 	return stop;
 }
