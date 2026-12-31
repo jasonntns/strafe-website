@@ -149,11 +149,14 @@ void main() {
 	const l = new THREE.Mesh(g, m); l.frustumCulled = false; l.renderOrder = 5; return l;
 }
 
+const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const ICON = { play: svg('M7 4.500v15l12.500-7.500z'), pause: svg('M6 5h4v14H6zM14 5h4v14h-4z'), back: svg('M6 5h2.500v14H6zM19 5v14L9.500 12z'), fwd: svg('M15.500 5H18v14h-2.500zM5 5l9.500 7L5 19z'), full: svg('M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z'), small: svg('M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z'), cog: svg('M10.300 2h3.400l.5 2.700 1.800.8 2.300-1.600 2.400 2.400-1.600 2.300.8 1.800 2.700.5v3.400l-2.700.5-.8 1.800 1.600 2.300-2.400 2.400-2.300-1.600-1.800.8-.5 2.700h-3.400l-.5-2.700-1.800-.8-2.300 1.600-2.400-2.400 1.600-2.300-.8-1.800-2.700-.5v-3.400l2.700-.5.8-1.800-1.600-2.300 2.400-2.400 2.300 1.600 1.800-.8zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z') };
+
 export async function open(box, o) {
 	box.innerHTML = `<div class="rv" tabindex="0"><canvas aria-label="3D replay"></canvas><p class="rload" role="status">Loading map…</p>
 ${overlay}</div>
-<div class="rbar"><button type="button" class="rp" aria-label="Play or pause">Pause</button><button type="button" class="rstep" data-step="-1" aria-label="One tick back">−1 tick</button><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rstep" data-step="1" aria-label="One tick forward">+1 tick</button><button type="button" class="rf" aria-label="Full screen">Full screen</button></div>
-<div class="bar ropt"><span role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><button type="button" class="rtrail" aria-pressed="true"><i style="display:inline-block;width:10px;height:10px;margin-right:7px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #0008"></i>Path</button><button type="button" class="rtrail2" aria-pressed="true" style="display:none"><i style="display:inline-block;width:10px;height:10px;margin-right:7px;border-radius:50%;background:#ff4fd8;box-shadow:0 0 0 1px #0008"></i>Compared path</button><button type="button" class="rcog" aria-expanded="false">Settings</button></div>${hudHtml()}<p class="dim rhelp"></p><div class="rsplits"></div>`;
+<div class="rctl"><div class="rbar"><button type="button" class="rp ic" aria-label="Pause" title="Pause (Space)">${ICON.pause}</button><button type="button" class="rstep ic" data-step="-1" aria-label="One tick back" title="One tick back (Left arrow)">${ICON.back}</button><button type="button" class="rstep ic" data-step="1" aria-label="One tick forward" title="One tick forward (Right arrow)">${ICON.fwd}</button><span class="rclock"><b>0.000</b> / ${clock(o.time)}</span><input class="rseek" type="range" min="0" step="0.01" aria-label="Position in the run"><button type="button" class="rcog ic" aria-expanded="false" aria-label="Settings" title="Settings">${ICON.cog}</button><button type="button" class="rf ic" aria-label="Full screen" title="Full screen">${ICON.full}</button></div>
+<div class="ropt"><span class="seg" role="group" aria-label="View">${[['first', 'First person'], ['chase', 'Behind'], ['free', 'Free look']].map(([k, t]) => `<button type="button" data-view="${k}" aria-pressed="${k === 'first'}">${t}</button>`).join('')}</span><span class="seg" role="group" aria-label="Speed">${[0.25, 0.5, 1, 2, 4].map((x) => `<button type="button" data-rate="${x}" aria-pressed="${x === 1}">${x}×</button>`).join('')}</span><span class="rpaths"><button type="button" class="rtrail" aria-pressed="true"><i class="rdot" style="background:#fff"></i>Path</button><button type="button" class="rtrail2" aria-pressed="true" style="display:none"><i class="rdot" style="background:#ff4fd8"></i>Compared path</button></span></div>${hudHtml()}</div><p class="dim rhelp"></p>`;
 	const $ = (s) => box.querySelector(s), view = $('.rv'), load = $('.rload');
 	let dead = false, map = null, renderer = null;
 	const off = [], on = (t, e, f, op) => { t.addEventListener(e, f, op); off.push(() => t.removeEventListener(e, f, op)); };
@@ -186,7 +189,7 @@ ${overlay}</div>
 		const A_ = analyse(v, N, fps, o.style || 0), efx = makeFx(fxd, scene, map.fog), fogs = fxd.fog ? fogTrack(fxd, at, N) : null; off.push(() => efx.free());
 		const hud = makeHud(box, A_, fps, () => { efx.group.visible = !!hudSet.fx; });
 		// beside another run
-		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = $('.rsplits'), sel = $('.rvs'), trail = route(me, 0xffffff), pathB = $('.rtrail2'); let trail2 = null, on2 = true, at2 = 0;
+		const me = new Run(fr, { fps, pre, time: o.time, name: o.name }), rivals = o.others || [], cmp = { run: null, at: null, sp: [], mine: me.splits(o.zones) }, dfE = $('.rdf'), popE = $('.rpop'), spE = o.splits, sel = $('.rvs'), trail = route(me, 0xffffff), pathB = $('.rtrail2'); let trail2 = null, on2 = true, at2 = 0;
 		const showSplits = () => {
 			const st = cmp.mine.length > 1, r = cmp.run; if (!st) { spE.innerHTML = ''; return; }
 			let last = 0, lastB = 0; spE.innerHTML = `<h2>Stages</h2><table><thead><tr><th>Stage<th class="n">Stage time<th class="n">Run time${r ? '<th class="n x">Stage diff<th class="n">Time diff<th class="n x">Speed diff' : ''}</tr></thead><tbody>${cmp.mine.map((s, i) => { const b = cmp.sp[i], own = s.t - last, bo = b ? b.t - lastB : 0; last = s.t; if (b) lastB = b.t; return `<tr><td><button type="button" class="lk" data-t="${s.t - own}">${s.end ? 'Last stage' : 'Stage ' + s.n}</button><td class="n">${clock(own)}<td class="n">${clock(s.t)}${r ? b ? `<td class="n x ${good(own - bo)}">${sgn(own - bo, 3)}<td class="n ${good(s.t - b.t)}">${sgn(s.t - b.t, 3)}<td class="n x ${good(b.sp - s.sp)}">${sgn(s.sp - b.sp, 0)} u/s` : '<td class="n x">–<td class="n">–<td class="n x">–' : ''}</tr>`; }).join('')}</tbody></table>${r ? `<p class="dim">Compared with ${r.label}. Press a stage to jump to its start.</p>` : ''}`;
@@ -211,9 +214,9 @@ ${overlay}</div>
 			popE.innerHTML = `<b>${s.end ? 'Finish' : 'Stage ' + s.n}</b><span class="pt">${clock(s.t)}</span>${c ? `<span class="pd ${good(s.t - c.t)}">${sgn(s.t - c.t, 3)}</span>` : ''}${cmp.mine.length > 1 ? `<span>Stage ${clock(own)}${c && pc != null ? ` <i class="${good(own - c.t + pc)}">${sgn(own - c.t + pc, 3)}</i>` : ''}</span>` : ''}<span>${Math.round(s.sp)} u/s${c ? ` <i class="${good(c.sp - s.sp)}">${sgn(s.sp - c.sp, 0)}</i>` : ''}</span>${c ? `<small>vs #${cmp.pos} ${cmp.run.label.replace(/^#\d+ /, '')}</small>` : ''}`;
 		};
 		let t = Math.max(0, pre / fps - 0.5), play = true, rate = 1, mode = 'first', eyeH = STAND, fx = 0, fy = 0, dist = 260;
-		const seek = $('.rseek'), pb = $('.rp'), keys = [...box.querySelectorAll('.rkeys i')], tEl = $('.rt'), dEl = $('.rd'), help = $('.rhelp');
+		const ckE = $('.rclock b'); let ckT = ''; const seek = $('.rseek'), pb = $('.rp'), keys = [...box.querySelectorAll('.rkeys i')], tEl = $('.rt'), dEl = $('.rd'), help = $('.rhelp');
 		seek.max = len; load.remove();
-		const setPlay = (x) => { if (x && t >= len) t = 0; play = x; pb.textContent = x ? 'Pause' : 'Play'; };
+		const setPlay = (x) => { if (x && t >= len) t = 0; play = x; pb.innerHTML = x ? ICON.pause : ICON.play; pb.setAttribute('aria-label', x ? 'Pause' : 'Play'); pb.title = (x ? 'Pause' : 'Play') + ' (Space)'; };
 		const setMode = (x) => { mode = x; fx = 0; fy = 0.25; box.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === x)); help.textContent = x === 'free' ? 'Drag to look around the player. Scroll or pinch to zoom.' : matchMedia('(pointer: coarse)').matches ? '' : 'Space: play or pause. Left and right arrows: one tick back or forward (hold to keep going). Shift and an arrow: 1 second.'; };
 		setMode('first');
 		const jumpTo = (x) => { t = Math.max(0, Math.min(len, x)); }, step = (n) => { setPlay(false); jumpTo((Math.round(t * fps * 2) + n) / (fps * 2)); };
@@ -233,7 +236,7 @@ ${overlay}</div>
 		const fs = $('.rf'), full = () => document.fullscreenElement === box;
 		if (!box.requestFullscreen) fs.hidden = true;
 		fs.onclick = () => (full() ? document.exitFullscreen() : box.requestFullscreen()).catch(() => {});
-		on(document, 'fullscreenchange', () => { fs.textContent = full() ? 'Exit full screen' : 'Full screen'; });
+		on(document, 'fullscreenchange', () => { fs.innerHTML = full() ? ICON.small : ICON.full; fs.title = full() ? 'Exit full screen' : 'Full screen'; fs.setAttribute('aria-label', fs.title); });
 		// a clicked button lets go of the keyboard again, so Space always means play or pause
 		on(box, 'click', (e) => { if (e.detail) e.target.closest('button')?.blur(); }); on(seek, 'pointerup', () => seek.blur());
 		on(document, 'keydown', (e) => {
@@ -295,7 +298,7 @@ ${overlay}</div>
 			if (hudSet.duck) { dEl.textContent = fl & DUCKED ? 'Crouched' : 'Standing'; dEl.classList.toggle('on', !!(fl & DUCKED)); }
 			const g = fogs && hudSet.fog ? fxd.fog[fogs[i]] : 0; if (g) { map.fog.fogC.value.setRGB(g[0] / 255, g[1] / 255, g[2] / 255, THREE.SRGBColorSpace); map.fog.fogP.value.set(g[3], g[4], Math.min(1, g[5]), 0); } else map.fog.fogP.value.set(0, 1, 0, 0);
 			for (const e of keys) e.classList.toggle('on', !!(fl & +e.dataset.k));
-			if (document.activeElement !== seek || play) seek.value = t;
+			if (document.activeElement !== seek || play) seek.value = t; { const c = clock(Math.max(0, Math.min(o.time, t - pre / fps))); if (c !== ckT) ckE.textContent = ckT = c; }
 			if (shots++ % 12 === 0 || snap) { look(); if (snap) { expo = wantE; map.bright(expo); look(); snap = shots < 3; } }
 			expo += (wantE - expo) * Math.min(1, dt * 2.500); map.bright(expo);
 			if (o.debug && window.rdbg?.eye) { const e = window.rdbg.eye; cam.position.set(e[0], e[1], e[2]); cam.lookAt(e[3], e[4], e[5]); }
